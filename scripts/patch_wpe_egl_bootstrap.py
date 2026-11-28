@@ -15,6 +15,55 @@ OLD = '''    if (!glDisplay) {
         CRASH();
     }
 '''
+GST_PLATFORM_SOURCE = Path("Source/WebCore/platform/graphics/gstreamer/PlatformDisplayGStreamer.cpp")
+GST_PLATFORM_OLD = '''    m_gstGLContext = adoptGRef(gst_gl_context_new_wrapped(gstDisplay, reinterpret_cast<guintptr>(context->platformContext()), GST_GL_PLATFORM_EGL, GST_GL_API_GLES2));
+    {
+        GLContext::ScopedGLContextCurrent scopedCurrent(*context);
+        if (gst_gl_context_activate(m_gstGLContext.get(), TRUE)) {
+            GUniqueOutPtr<GError> error;
+            if (!gst_gl_context_fill_info(m_gstGLContext.get(), &error.outPtr()))
+                GST_ERROR("Failed to fill in GStreamer context: %s", error->message);
+            gst_gl_context_activate(m_gstGLContext.get(), FALSE);
+        }
+    }
+    GST_DEBUG("Created GL context %" GST_PTR_FORMAT, m_gstGLContext.get());
+    return m_gstGLContext.get();
+'''
+GST_PLATFORM_NEW = '''    {
+        GLContext::ScopedGLContextCurrent scopedCurrent(*context);
+        // Wrapped GstGLContext assumes its native EGL context is already current.
+        if (eglGetCurrentContext() != context->platformContext()) {
+            GST_ERROR("Could not make native EGL sharing context current");
+            return nullptr;
+        }
+
+        auto wrapped = adoptGRef(gst_gl_context_new_wrapped(gstDisplay, reinterpret_cast<guintptr>(context->platformContext()), GST_GL_PLATFORM_EGL, GST_GL_API_GLES2));
+        if (!wrapped || !gst_gl_context_activate(wrapped.get(), TRUE)) {
+            GST_ERROR("Could not activate wrapped GStreamer EGL context");
+            return nullptr;
+        }
+
+        GUniqueOutPtr<GError> error;
+        bool valid = gst_gl_context_fill_info(wrapped.get(), &error.outPtr());
+        gst_gl_context_activate(wrapped.get(), FALSE);
+        if (!valid) {
+            GST_ERROR("Failed to validate GStreamer EGL context: %s", error.get() ? error->message : "no error detail");
+            return nullptr;
+        }
+        m_gstGLContext = WTF::move(wrapped);
+    }
+    GST_DEBUG("Created GL context %" GST_PTR_FORMAT, m_gstGLContext.get());
+    return m_gstGLContext.get();
+'''
+GST_EGL_INCLUDE_OLD = '''#include "GLContext.h"
+#include "GStreamerCommon.h"
+#define GST_USE_UNSTABLE_API
+'''
+GST_EGL_INCLUDE_NEW = '''#include "GLContext.h"
+#include "GStreamerCommon.h"
+#include <epoxy/egl.h>
+#define GST_USE_UNSTABLE_API
+'''
 GL_CONTEXT_SOURCE = Path("Source/WebCore/platform/graphics/egl/GLContext.cpp")
 GL_CONTEXT_OLD = '''#if USE(GBM)
     case Target::GBM:
@@ -163,6 +212,8 @@ def apply(root: Path) -> bool:
                              (WEBPROCESS_SOURCE, WEBPROCESS_OLD, WEBPROCESS_NEW),
                              (DRM_MANAGER_SOURCE, DRM_MANAGER_OLD, DRM_MANAGER_NEW),
                              (GL_CONTEXT_SOURCE, GL_CONTEXT_OLD, GL_CONTEXT_NEW),
+                             (GST_PLATFORM_SOURCE, GST_EGL_INCLUDE_OLD, GST_EGL_INCLUDE_NEW),
+                             (GST_PLATFORM_SOURCE, GST_PLATFORM_OLD, GST_PLATFORM_NEW),
                              (DRM_MAIN_SOURCE, DRM_MAIN_OLD, DRM_MAIN_NEW),
                              (DRM_MAIN_SOURCE, DRM_NO_EGL_OLD, DRM_NO_EGL_NEW),
                              (DRM_MAIN_SOURCE, DRM_NULL_RENDER_OLD, DRM_NULL_RENDER_NEW)):

@@ -14,7 +14,9 @@ from patch_wpe_egl_bootstrap import (NEW, OLD, SOURCE, GBM_SOURCE, GBM_OLD,
                                      DRM_MAIN_NEW, DRM_NO_EGL_OLD,
                                      DRM_NO_EGL_NEW, DRM_NULL_RENDER_OLD,
                                      DRM_NULL_RENDER_NEW, GL_CONTEXT_SOURCE,
-                                     GL_CONTEXT_OLD, GL_CONTEXT_NEW, apply)
+                                     GL_CONTEXT_OLD, GL_CONTEXT_NEW, GST_PLATFORM_SOURCE,
+                                     GST_PLATFORM_OLD, GST_PLATFORM_NEW,
+                                     GST_EGL_INCLUDE_OLD, GST_EGL_INCLUDE_NEW, apply)
 
 
 class EGLBootstrapTest(unittest.TestCase):
@@ -28,6 +30,7 @@ class EGLBootstrapTest(unittest.TestCase):
                                 (WEBPROCESS_SOURCE, WEBPROCESS_OLD),
                                 (DRM_MANAGER_SOURCE, DRM_MANAGER_OLD),
                                 (GL_CONTEXT_SOURCE, GL_CONTEXT_OLD),
+                                (GST_PLATFORM_SOURCE, GST_EGL_INCLUDE_OLD + GST_PLATFORM_OLD),
                                 (DRM_MAIN_SOURCE, DRM_MAIN_OLD + DRM_NO_EGL_OLD + DRM_NULL_RENDER_OLD)):
             path = self.root / source
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -110,6 +113,18 @@ class EGLBootstrapTest(unittest.TestCase):
         apply(self.root)
         self.assertIn(GBM_EXTENSION_NEW, gbm.read_text())
         self.assertNotIn(GBM_EXTENSION_OLD, gbm.read_text())
+
+    def test_invalid_wrapped_gstreamer_context_is_not_published(self):
+        self.source.write_text(OLD)
+        gst = self.root / GST_PLATFORM_SOURCE
+        self.assertIn("m_gstGLContext = adoptGRef(", gst.read_text())
+        apply(self.root)
+        patched = gst.read_text()
+        self.assertIn(GST_PLATFORM_NEW, patched)
+        self.assertIn(GST_EGL_INCLUDE_NEW, patched)
+        self.assertIn("eglGetCurrentContext() != context->platformContext()", patched)
+        self.assertIn('error.get() ? error->message : "no error detail"', patched)
+        self.assertNotIn(GST_PLATFORM_OLD, patched)
 
     def test_gbm_source_drift_leaves_all_files_untouched(self):
         self.source.write_text(OLD)
