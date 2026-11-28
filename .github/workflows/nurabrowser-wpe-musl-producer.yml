@@ -8,6 +8,11 @@ on:
         required: false
         type: boolean
         default: false
+      media_enabled:
+        description: 'Require GPU-backed media build (ENABLE_VIDEO/GSTREAMER/GSTREAMER_GL=ON)'
+        required: true
+        type: boolean
+        default: true
       resume_run_id:
         description: 'Exact failed WPE producer run ID containing an unqualified build checkpoint'
         required: false
@@ -72,6 +77,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Reject non-media candidate dispatch
+        if: ${{ github.event_name == 'workflow_dispatch' && !inputs.media_enabled }}
+        shell: bash
+        run: |
+          echo 'GPU media producer requires media_enabled=true' >&2
+          exit 2
       - name: Ensure fast host-side checkpoint compressor is available
         shell: bash
         run: |
