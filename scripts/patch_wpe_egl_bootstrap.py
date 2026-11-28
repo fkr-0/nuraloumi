@@ -15,6 +15,27 @@ OLD = '''    if (!glDisplay) {
         CRASH();
     }
 '''
+
+DRM_MAIN_SOURCE = Path("Source/WebKit/UIProcess/glib/DRMMainDevice.cpp")
+DRM_MAIN_OLD = '''        if (!(drmDevice->available_nodes & (1 << DRM_NODE_RENDER)))
+            return true;
+
+        device = { CString(drmDevice->nodes[DRM_NODE_PRIMARY]), CString(drmDevice->nodes[DRM_NODE_RENDER]) };
+        return false;
+'''
+DRM_MAIN_NEW = '''        // Primary-only DRM devices can still provide a working GBM display.
+        if (!(drmDevice->available_nodes & (1 << DRM_NODE_PRIMARY)))
+            return true;
+
+        CString primaryNode(drmDevice->nodes[DRM_NODE_PRIMARY]);
+        CString renderNode;
+        bool hasRenderNode = drmDevice->available_nodes & (1 << DRM_NODE_RENDER);
+        if (hasRenderNode)
+            renderNode = CString(drmDevice->nodes[DRM_NODE_RENDER]);
+        device = { WTF::move(primaryNode), WTF::move(renderNode) };
+        // Prefer a render node when one is present; retain primary-only as fallback.
+        return !hasRenderNode;
+'''
 NEW = '''    if (!glDisplay) {
         WTFLogAlways("Surfaceless EGL display initialization failed: %s; returning to platform selection", GLContext::lastErrorString());
         return nullptr;
@@ -67,7 +88,8 @@ def apply(root: Path) -> bool:
     for source, old, new in ((SOURCE, OLD, NEW),
                              (GBM_SOURCE, GBM_OLD, GBM_NEW),
                              (WEBPROCESS_SOURCE, WEBPROCESS_OLD, WEBPROCESS_NEW),
-                             (DRM_MANAGER_SOURCE, DRM_MANAGER_OLD, DRM_MANAGER_NEW)):
+                             (DRM_MANAGER_SOURCE, DRM_MANAGER_OLD, DRM_MANAGER_NEW),
+                             (DRM_MAIN_SOURCE, DRM_MAIN_OLD, DRM_MAIN_NEW)):
         path = root / source
         content = path.read_text()
         if new in content:

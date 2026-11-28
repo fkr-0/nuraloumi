@@ -8,7 +8,9 @@ from pathlib import Path
 from patch_wpe_egl_bootstrap import (NEW, OLD, SOURCE, GBM_SOURCE, GBM_OLD,
                                      GBM_NEW, WEBPROCESS_SOURCE, WEBPROCESS_OLD,
                                      WEBPROCESS_NEW, DRM_MANAGER_SOURCE,
-                                     DRM_MANAGER_OLD, DRM_MANAGER_NEW, apply)
+                                     DRM_MANAGER_OLD, DRM_MANAGER_NEW,
+                                     DRM_MAIN_SOURCE, DRM_MAIN_OLD,
+                                     DRM_MAIN_NEW, apply)
 
 
 class EGLBootstrapTest(unittest.TestCase):
@@ -20,7 +22,8 @@ class EGLBootstrapTest(unittest.TestCase):
         self.source.parent.mkdir(parents=True)
         for source, content in ((GBM_SOURCE, GBM_OLD),
                                 (WEBPROCESS_SOURCE, WEBPROCESS_OLD),
-                                (DRM_MANAGER_SOURCE, DRM_MANAGER_OLD)):
+                                (DRM_MANAGER_SOURCE, DRM_MANAGER_OLD),
+                                (DRM_MAIN_SOURCE, DRM_MAIN_OLD)):
             path = self.root / source
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content)
@@ -60,6 +63,14 @@ class EGLBootstrapTest(unittest.TestCase):
         self.assertIn(DRM_MANAGER_NEW, patched)
         self.assertIn("if (*m_mainDevice.gbmRenderNode)", patched)
         self.assertNotIn("return *m_mainDevice.gbmRenderNode;\n        }\n        // Fallback", patched)
+
+    def test_primary_only_drm_device_is_not_discarded(self):
+        self.source.write_text(OLD)
+        primary = self.root / DRM_MAIN_SOURCE
+        apply(self.root)
+        self.assertIn(DRM_MAIN_NEW, primary.read_text())
+        self.assertIn("return !hasRenderNode;", primary.read_text())
+        self.assertNotIn(DRM_MAIN_OLD, primary.read_text())
 
     def test_gbm_source_drift_leaves_all_files_untouched(self):
         self.source.write_text(OLD)
