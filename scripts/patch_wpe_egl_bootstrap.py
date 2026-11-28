@@ -15,6 +15,46 @@ OLD = '''    if (!glDisplay) {
         CRASH();
     }
 '''
+GL_CONFIG_OLD = '''    EGLint numberConfigsReturned;
+    Vector<EGLConfig> configs(count);
+    if (!eglChooseConfig(display, attributeList, reinterpret_cast<EGLConfig*>(configs.mutableSpan().data()), count, &numberConfigsReturned) || !numberConfigsReturned) {
+        RELEASE_LOG_INFO(Compositing, "Cannot get available EGL configurations: %s.", lastErrorString());
+        return false;
+    }
+
+    auto index = configs.findIf([&](EGLConfig value) {
+        EGLint redSize, greenSize, blueSize, alphaSize;
+        eglGetConfigAttrib(display, value, EGL_RED_SIZE, &redSize);
+        eglGetConfigAttrib(display, value, EGL_GREEN_SIZE, &greenSize);
+        eglGetConfigAttrib(display, value, EGL_BLUE_SIZE, &blueSize);
+        eglGetConfigAttrib(display, value, EGL_ALPHA_SIZE, &alphaSize);
+        return redSize == rgbaSize[0] && greenSize == rgbaSize[1]
+            && blueSize == rgbaSize[2] && alphaSize == rgbaSize[3];
+    });
+'''
+GL_CONFIG_NEW = '''    EGLint numberConfigsReturned = 0;
+    Vector<EGLConfig> configs(count);
+    if (!eglChooseConfig(display, attributeList, reinterpret_cast<EGLConfig*>(configs.mutableSpan().data()), count, &numberConfigsReturned) || !numberConfigsReturned) {
+        RELEASE_LOG_INFO(Compositing, "Cannot get available EGL configurations: %s.", lastErrorString());
+        return false;
+    }
+    // Only inspect configs actually returned by the driver; the count may change.
+    configs.shrink(numberConfigsReturned);
+
+    auto index = configs.findIf([&](EGLConfig value) {
+        EGLint redSize = 0;
+        EGLint greenSize = 0;
+        EGLint blueSize = 0;
+        EGLint alphaSize = 0;
+        if (!eglGetConfigAttrib(display, value, EGL_RED_SIZE, &redSize)
+            || !eglGetConfigAttrib(display, value, EGL_GREEN_SIZE, &greenSize)
+            || !eglGetConfigAttrib(display, value, EGL_BLUE_SIZE, &blueSize)
+            || !eglGetConfigAttrib(display, value, EGL_ALPHA_SIZE, &alphaSize))
+            return false;
+        return redSize == rgbaSize[0] && greenSize == rgbaSize[1]
+            && blueSize == rgbaSize[2] && alphaSize == rgbaSize[3];
+    });
+'''
 GL_DISPLAY_SOURCE = Path("Source/WebCore/platform/graphics/egl/GLDisplay.cpp")
 GL_DISPLAY_OLD = '''    if (eglInitialize(eglDisplay, nullptr, nullptr) == EGL_FALSE)
         return nullptr;
@@ -252,6 +292,7 @@ def apply(root: Path) -> bool:
                              (WEBPROCESS_SOURCE, WEBPROCESS_OLD, WEBPROCESS_NEW),
                              (DRM_MANAGER_SOURCE, DRM_MANAGER_OLD, DRM_MANAGER_NEW),
                              (GL_CONTEXT_SOURCE, GL_CONTEXT_OLD, GL_CONTEXT_NEW),
+                             (GL_CONTEXT_SOURCE, GL_CONFIG_OLD, GL_CONFIG_NEW),
                              (GL_DISPLAY_SOURCE, GL_DISPLAY_OLD, GL_DISPLAY_NEW),
                              (GL_DISPLAY_HEADER_SOURCE, GL_DISPLAY_HEADER_OLD, GL_DISPLAY_HEADER_NEW),
                              (GST_PLATFORM_SOURCE, GST_EGL_INCLUDE_OLD, GST_EGL_INCLUDE_NEW),

@@ -19,7 +19,8 @@ from patch_wpe_egl_bootstrap import (NEW, OLD, SOURCE, GBM_SOURCE, GBM_OLD,
                                      GST_EGL_INCLUDE_OLD, GST_EGL_INCLUDE_NEW,
                                      GL_DISPLAY_SOURCE, GL_DISPLAY_OLD, GL_DISPLAY_NEW,
                                      GL_DISPLAY_HEADER_SOURCE, GL_DISPLAY_HEADER_OLD,
-                                     GL_DISPLAY_HEADER_NEW, apply)
+                                     GL_DISPLAY_HEADER_NEW, GL_CONFIG_OLD,
+                                     GL_CONFIG_NEW, apply)
 
 
 class EGLBootstrapTest(unittest.TestCase):
@@ -32,7 +33,7 @@ class EGLBootstrapTest(unittest.TestCase):
         for source, content in ((GBM_SOURCE, GBM_OLD + GBM_EXTENSION_OLD),
                                 (WEBPROCESS_SOURCE, WEBPROCESS_OLD),
                                 (DRM_MANAGER_SOURCE, DRM_MANAGER_OLD),
-                                (GL_CONTEXT_SOURCE, GL_CONTEXT_OLD),
+                                (GL_CONTEXT_SOURCE, GL_CONTEXT_OLD + GL_CONFIG_OLD),
                                 (GL_DISPLAY_SOURCE, GL_DISPLAY_OLD),
                                 (GL_DISPLAY_HEADER_SOURCE, GL_DISPLAY_HEADER_OLD),
                                 (GST_PLATFORM_SOURCE, GST_EGL_INCLUDE_OLD + GST_PLATFORM_OLD),
@@ -141,6 +142,16 @@ class EGLBootstrapTest(unittest.TestCase):
         self.assertIn(GL_DISPLAY_HEADER_NEW, header.read_text())
         self.assertEqual(display.read_text().count("eglInitialize("), 1)
         self.assertNotIn(GL_DISPLAY_OLD, display.read_text())
+
+    def test_egl_config_selection_ignores_unreturned_configs_and_invalid_attributes(self):
+        self.source.write_text(OLD)
+        context = self.root / GL_CONTEXT_SOURCE
+        self.assertIn(GL_CONFIG_OLD, context.read_text())
+        apply(self.root)
+        patched = context.read_text()
+        self.assertIn(GL_CONFIG_NEW, patched)
+        self.assertIn("configs.shrink(numberConfigsReturned);", patched)
+        self.assertIn("if (!eglGetConfigAttrib(display, value, EGL_RED_SIZE", patched)
 
     def test_gbm_source_drift_leaves_all_files_untouched(self):
         self.source.write_text(OLD)
