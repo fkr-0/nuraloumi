@@ -10,7 +10,8 @@ from patch_wpe_egl_bootstrap import (NEW, OLD, SOURCE, GBM_SOURCE, GBM_OLD,
                                      WEBPROCESS_NEW, DRM_MANAGER_SOURCE,
                                      DRM_MANAGER_OLD, DRM_MANAGER_NEW,
                                      DRM_MAIN_SOURCE, DRM_MAIN_OLD,
-                                     DRM_MAIN_NEW, apply)
+                                     DRM_MAIN_NEW, DRM_NO_EGL_OLD,
+                                     DRM_NO_EGL_NEW, apply)
 
 
 class EGLBootstrapTest(unittest.TestCase):
@@ -23,7 +24,7 @@ class EGLBootstrapTest(unittest.TestCase):
         for source, content in ((GBM_SOURCE, GBM_OLD),
                                 (WEBPROCESS_SOURCE, WEBPROCESS_OLD),
                                 (DRM_MANAGER_SOURCE, DRM_MANAGER_OLD),
-                                (DRM_MAIN_SOURCE, DRM_MAIN_OLD)):
+                                (DRM_MAIN_SOURCE, DRM_MAIN_OLD + DRM_NO_EGL_OLD)):
             path = self.root / source
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content)
@@ -71,6 +72,13 @@ class EGLBootstrapTest(unittest.TestCase):
         self.assertIn(DRM_MAIN_NEW, primary.read_text())
         self.assertIn("return !hasRenderNode;", primary.read_text())
         self.assertNotIn(DRM_MAIN_OLD, primary.read_text())
+
+    def test_missing_ui_egl_display_still_enumerates_drm(self):
+        self.source.write_text(OLD)
+        primary = self.root / DRM_MAIN_SOURCE
+        apply(self.root)
+        self.assertIn(DRM_NO_EGL_NEW, primary.read_text())
+        self.assertNotIn(DRM_NO_EGL_OLD, primary.read_text())
 
     def test_gbm_source_drift_leaves_all_files_untouched(self):
         self.source.write_text(OLD)

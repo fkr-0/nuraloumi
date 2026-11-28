@@ -15,6 +15,17 @@ OLD = '''    if (!glDisplay) {
         CRASH();
     }
 '''
+DRM_NO_EGL_OLD = '''        auto eglDisplay = currentEGLDisplay();
+        if (eglDisplay == EGL_NO_DISPLAY)
+            return;
+
+        if (auto device = eglDisplayDevice(eglDisplay)) {
+'''
+DRM_NO_EGL_NEW = '''        auto eglDisplay = currentEGLDisplay();
+        // Failure to acquire the UI process EGL display must not prevent
+        // independent DRM enumeration for the WebProcess GBM display.
+        if (auto device = eglDisplay != EGL_NO_DISPLAY ? eglDisplayDevice(eglDisplay) : nullptr) {
+'''
 
 DRM_MAIN_SOURCE = Path("Source/WebKit/UIProcess/glib/DRMMainDevice.cpp")
 DRM_MAIN_OLD = '''        if (!(drmDevice->available_nodes & (1 << DRM_NODE_RENDER)))
@@ -84,23 +95,26 @@ DRM_MANAGER_NEW = '''        if (!m_mainDevice.device.renderNode.isNull()) {
 
 
 def apply(root: Path) -> bool:
-    replacements = []
+    replacements = {}
     for source, old, new in ((SOURCE, OLD, NEW),
                              (GBM_SOURCE, GBM_OLD, GBM_NEW),
                              (WEBPROCESS_SOURCE, WEBPROCESS_OLD, WEBPROCESS_NEW),
                              (DRM_MANAGER_SOURCE, DRM_MANAGER_OLD, DRM_MANAGER_NEW),
-                             (DRM_MAIN_SOURCE, DRM_MAIN_OLD, DRM_MAIN_NEW)):
+                             (DRM_MAIN_SOURCE, DRM_MAIN_OLD, DRM_MAIN_NEW),
+                             (DRM_MAIN_SOURCE, DRM_NO_EGL_OLD, DRM_NO_EGL_NEW)):
         path = root / source
-        content = path.read_text()
+        content = replacements.get(path)
+        if content is None:
+            content = path.read_text()
         if new in content:
             if old in content:
                 raise ValueError(f"mixed EGL bootstrap patch state: {source}")
             continue
         if content.count(old) != 1:
             raise ValueError(f"unexpected WPE 2.54.2 EGL source: {source}")
-        replacements.append((path, content.replace(old, new, 1)))
+        replacements[path] = content.replace(old, new, 1)
     # Validate every source before writing any file.
-    for path, content in replacements:
+    for path, content in replacements.items():
         path.write_text(content)
     return bool(replacements)
 
