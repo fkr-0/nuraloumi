@@ -15,6 +15,36 @@ OLD = '''    if (!glDisplay) {
         CRASH();
     }
 '''
+GL_CONTEXT_SOURCE = Path("Source/WebCore/platform/graphics/egl/GLContext.cpp")
+GL_CONTEXT_OLD = '''#if USE(GBM)
+    case Target::GBM:
+#endif
+    case Target::Surfaceless:
+        // Do not fallback to pbuffers.
+        RELEASE_LOG_INFO(Compositing, "Could not create EGL surfaceless context: %s.", lastErrorString());
+        return nullptr;
+    default:
+        break;
+    }
+
+    RELEASE_LOG_INFO(Compositing, "Could not create platform context: %s. Using Pbuffer as fallback.", lastErrorString());
+'''
+GL_CONTEXT_NEW = '''#if USE(GBM)
+    case Target::GBM:
+        // Keep the GPU-backed GBM EGL display even on drivers that require
+        // a Pbuffer surface for GLES2 contexts.
+        break;
+#endif
+    case Target::Surfaceless:
+        // The standalone surfaceless platform has no native surface fallback.
+        RELEASE_LOG_INFO(Compositing, "Could not create EGL surfaceless context: %s.", lastErrorString());
+        return nullptr;
+    default:
+        break;
+    }
+
+    RELEASE_LOG_INFO(Compositing, "Could not create platform context: %s. Using Pbuffer as fallback.", lastErrorString());
+'''
 DRM_NO_EGL_OLD = '''        auto eglDisplay = currentEGLDisplay();
         if (eglDisplay == EGL_NO_DISPLAY)
             return;
@@ -25,6 +55,28 @@ DRM_NO_EGL_NEW = '''        auto eglDisplay = currentEGLDisplay();
         // Failure to acquire the UI process EGL display must not prevent
         // independent DRM enumeration for the WebProcess GBM display.
         if (auto device = eglDisplay != EGL_NO_DISPLAY ? eglDisplayDevice(eglDisplay) : nullptr) {
+'''
+DRM_NULL_RENDER_OLD = '''                // If we can get the render node from EGL we should use that even if it's nullptr (which is the case
+                // with software rasterization). Then, we try to get the primary node using EGL first and DRM as fallback..
+                mainDevice->renderNode = WTF::move(*renderNode);
+                if (!mainDevice->renderNode.isNull()) {
+                    auto primaryNode = drmPrimaryNodeDevice(device);
+                    if (primaryNode && !primaryNode->isNull())
+                        mainDevice->primaryNode = WTF::move(*primaryNode);
+                    else
+                        mainDevice->primaryNode = drmPrimaryNodeDeviceForRenderNodeDevice(mainDevice->renderNode);
+                }
+                return;
+'''
+DRM_NULL_RENDER_NEW = '''                // A null render node may mean software rasterization OR a
+                // primary-only DRM device. Retain a valid primary-node path.
+                mainDevice->renderNode = WTF::move(*renderNode);
+                auto primaryNode = drmPrimaryNodeDevice(device);
+                if (primaryNode && !primaryNode->isNull())
+                    mainDevice->primaryNode = WTF::move(*primaryNode);
+                else if (!mainDevice->renderNode.isNull())
+                    mainDevice->primaryNode = drmPrimaryNodeDeviceForRenderNodeDevice(mainDevice->renderNode);
+                return;
 '''
 
 DRM_MAIN_SOURCE = Path("Source/WebKit/UIProcess/glib/DRMMainDevice.cpp")
@@ -64,6 +116,15 @@ GBM_NEW = '''    if (!glDisplay) {
         return nullptr;
     }
 '''
+GBM_EXTENSION_OLD = '''    if (!GLContext::isExtensionSupported(extensions, "EGL_KHR_platform_gbm"))
+        return nullptr;
+'''
+GBM_EXTENSION_NEW = '''    // Mesa's GBM extension predates EGL_KHR_platform_gbm; both use
+    // EGL_PLATFORM_GBM_KHR (0x31D7) for eglGetPlatformDisplay.
+    if (!GLContext::isExtensionSupported(extensions, "EGL_KHR_platform_gbm")
+        && !GLContext::isExtensionSupported(extensions, "EGL_MESA_platform_gbm"))
+        return nullptr;
+'''
 WEBPROCESS_SOURCE = Path("Source/WebKit/WebProcess/glib/WebProcessGLib.cpp")
 WEBPROCESS_OLD = '''                PlatformDisplay::setSharedDisplay(PlatformDisplayGBM::create(device->device()));
                 return;
@@ -98,10 +159,13 @@ def apply(root: Path) -> bool:
     replacements = {}
     for source, old, new in ((SOURCE, OLD, NEW),
                              (GBM_SOURCE, GBM_OLD, GBM_NEW),
+                             (GBM_SOURCE, GBM_EXTENSION_OLD, GBM_EXTENSION_NEW),
                              (WEBPROCESS_SOURCE, WEBPROCESS_OLD, WEBPROCESS_NEW),
                              (DRM_MANAGER_SOURCE, DRM_MANAGER_OLD, DRM_MANAGER_NEW),
+                             (GL_CONTEXT_SOURCE, GL_CONTEXT_OLD, GL_CONTEXT_NEW),
                              (DRM_MAIN_SOURCE, DRM_MAIN_OLD, DRM_MAIN_NEW),
-                             (DRM_MAIN_SOURCE, DRM_NO_EGL_OLD, DRM_NO_EGL_NEW)):
+                             (DRM_MAIN_SOURCE, DRM_NO_EGL_OLD, DRM_NO_EGL_NEW),
+                             (DRM_MAIN_SOURCE, DRM_NULL_RENDER_OLD, DRM_NULL_RENDER_NEW)):
         path = root / source
         content = replacements.get(path)
         if content is None:

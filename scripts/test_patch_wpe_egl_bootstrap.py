@@ -6,12 +6,15 @@ import unittest
 from pathlib import Path
 
 from patch_wpe_egl_bootstrap import (NEW, OLD, SOURCE, GBM_SOURCE, GBM_OLD,
-                                     GBM_NEW, WEBPROCESS_SOURCE, WEBPROCESS_OLD,
+                                     GBM_NEW, GBM_EXTENSION_OLD, GBM_EXTENSION_NEW,
+                                     WEBPROCESS_SOURCE, WEBPROCESS_OLD,
                                      WEBPROCESS_NEW, DRM_MANAGER_SOURCE,
                                      DRM_MANAGER_OLD, DRM_MANAGER_NEW,
                                      DRM_MAIN_SOURCE, DRM_MAIN_OLD,
                                      DRM_MAIN_NEW, DRM_NO_EGL_OLD,
-                                     DRM_NO_EGL_NEW, apply)
+                                     DRM_NO_EGL_NEW, DRM_NULL_RENDER_OLD,
+                                     DRM_NULL_RENDER_NEW, GL_CONTEXT_SOURCE,
+                                     GL_CONTEXT_OLD, GL_CONTEXT_NEW, apply)
 
 
 class EGLBootstrapTest(unittest.TestCase):
@@ -21,10 +24,11 @@ class EGLBootstrapTest(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.source = self.root / SOURCE
         self.source.parent.mkdir(parents=True)
-        for source, content in ((GBM_SOURCE, GBM_OLD),
+        for source, content in ((GBM_SOURCE, GBM_OLD + GBM_EXTENSION_OLD),
                                 (WEBPROCESS_SOURCE, WEBPROCESS_OLD),
                                 (DRM_MANAGER_SOURCE, DRM_MANAGER_OLD),
-                                (DRM_MAIN_SOURCE, DRM_MAIN_OLD + DRM_NO_EGL_OLD)):
+                                (GL_CONTEXT_SOURCE, GL_CONTEXT_OLD),
+                                (DRM_MAIN_SOURCE, DRM_MAIN_OLD + DRM_NO_EGL_OLD + DRM_NULL_RENDER_OLD)):
             path = self.root / source
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content)
@@ -79,6 +83,33 @@ class EGLBootstrapTest(unittest.TestCase):
         apply(self.root)
         self.assertIn(DRM_NO_EGL_NEW, primary.read_text())
         self.assertNotIn(DRM_NO_EGL_OLD, primary.read_text())
+
+    def test_primary_only_egl_device_preserves_primary_node(self):
+        self.source.write_text(OLD)
+        primary = self.root / DRM_MAIN_SOURCE
+        self.assertIn("if (!mainDevice->renderNode.isNull()) {", primary.read_text())
+        apply(self.root)
+        self.assertIn(DRM_NULL_RENDER_NEW, primary.read_text())
+        self.assertNotIn(DRM_NULL_RENDER_OLD, primary.read_text())
+        self.assertIn("else if (!mainDevice->renderNode.isNull())", primary.read_text())
+
+    def test_gbm_egl_context_can_use_gpu_pbuffer_fallback(self):
+        self.source.write_text(OLD)
+        context = self.root / GL_CONTEXT_SOURCE
+        self.assertIn(GL_CONTEXT_OLD, context.read_text())
+        apply(self.root)
+        text = context.read_text()
+        self.assertIn(GL_CONTEXT_NEW, text)
+        self.assertIn("case Target::GBM:\n        // Keep the GPU-backed", text)
+        self.assertIn("case Target::Surfaceless:\n        // The standalone surfaceless", text)
+
+    def test_mesa_only_gbm_platform_extension_is_supported(self):
+        self.source.write_text(OLD)
+        gbm = self.root / GBM_SOURCE
+        self.assertIn(GBM_EXTENSION_OLD, gbm.read_text())
+        apply(self.root)
+        self.assertIn(GBM_EXTENSION_NEW, gbm.read_text())
+        self.assertNotIn(GBM_EXTENSION_OLD, gbm.read_text())
 
     def test_gbm_source_drift_leaves_all_files_untouched(self):
         self.source.write_text(OLD)
