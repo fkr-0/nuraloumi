@@ -7,7 +7,8 @@ from pathlib import Path
 
 from patch_wpe_egl_bootstrap import (NEW, OLD, SOURCE, GBM_SOURCE, GBM_OLD,
                                      GBM_NEW, WEBPROCESS_SOURCE, WEBPROCESS_OLD,
-                                     WEBPROCESS_NEW, apply)
+                                     WEBPROCESS_NEW, DRM_MANAGER_SOURCE,
+                                     DRM_MANAGER_OLD, DRM_MANAGER_NEW, apply)
 
 
 class EGLBootstrapTest(unittest.TestCase):
@@ -18,7 +19,8 @@ class EGLBootstrapTest(unittest.TestCase):
         self.source = self.root / SOURCE
         self.source.parent.mkdir(parents=True)
         for source, content in ((GBM_SOURCE, GBM_OLD),
-                                (WEBPROCESS_SOURCE, WEBPROCESS_OLD)):
+                                (WEBPROCESS_SOURCE, WEBPROCESS_OLD),
+                                (DRM_MANAGER_SOURCE, DRM_MANAGER_OLD)):
             path = self.root / source
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content)
@@ -49,6 +51,15 @@ class EGLBootstrapTest(unittest.TestCase):
         apply(self.root)
         self.assertIn(GBM_NEW, gbm.read_text())
         self.assertIn(WEBPROCESS_NEW, webprocess.read_text())
+
+    def test_failed_render_node_tries_primary_node(self):
+        self.source.write_text(OLD)
+        manager = self.root / DRM_MANAGER_SOURCE
+        apply(self.root)
+        patched = manager.read_text()
+        self.assertIn(DRM_MANAGER_NEW, patched)
+        self.assertIn("if (*m_mainDevice.gbmRenderNode)", patched)
+        self.assertNotIn("return *m_mainDevice.gbmRenderNode;\n        }\n        // Fallback", patched)
 
     def test_gbm_source_drift_leaves_all_files_untouched(self):
         self.source.write_text(OLD)

@@ -41,13 +41,33 @@ WEBPROCESS_NEW = '''                if (auto display = PlatformDisplayGBM::creat
                     return;
                 }
 '''
+DRM_MANAGER_SOURCE = Path("Source/WebCore/platform/graphics/gbm/DRMDeviceManager.cpp")
+DRM_MANAGER_OLD = '''        if (m_mainDevice.gbmRenderNode)
+            return *m_mainDevice.gbmRenderNode;
+
+        if (!m_mainDevice.device.renderNode.isNull()) {
+            m_mainDevice.gbmRenderNode = GBMDevice::create(m_mainDevice.device.renderNode);
+            return *m_mainDevice.gbmRenderNode;
+        }
+        // Fallback to primary node.
+'''
+DRM_MANAGER_NEW = '''        if (!m_mainDevice.device.renderNode.isNull()) {
+            if (!m_mainDevice.gbmRenderNode)
+                m_mainDevice.gbmRenderNode = GBMDevice::create(m_mainDevice.device.renderNode);
+            if (*m_mainDevice.gbmRenderNode)
+                return *m_mainDevice.gbmRenderNode;
+        }
+        // Render node may exist but be inaccessible or reject GBM creation.
+        // Fall back to the primary node in those cases too.
+'''
 
 
 def apply(root: Path) -> bool:
     replacements = []
     for source, old, new in ((SOURCE, OLD, NEW),
                              (GBM_SOURCE, GBM_OLD, GBM_NEW),
-                             (WEBPROCESS_SOURCE, WEBPROCESS_OLD, WEBPROCESS_NEW)):
+                             (WEBPROCESS_SOURCE, WEBPROCESS_OLD, WEBPROCESS_NEW),
+                             (DRM_MANAGER_SOURCE, DRM_MANAGER_OLD, DRM_MANAGER_NEW)):
         path = root / source
         content = path.read_text()
         if new in content:
