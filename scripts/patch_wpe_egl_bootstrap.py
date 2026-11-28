@@ -21,18 +21,46 @@ NEW = '''    if (!glDisplay) {
     }
 '''
 
+GBM_SOURCE = Path("Source/WebCore/platform/graphics/gbm/PlatformDisplayGBM.cpp")
+GBM_OLD = '''    if (!glDisplay) {
+        WTFLogAlways("Could not create GBM EGL display: %s. Aborting...", GLContext::lastErrorString());
+        CRASH();
+    }
+'''
+GBM_NEW = '''    if (!glDisplay) {
+        WTFLogAlways("GBM EGL display initialization failed: %s; trying next platform", GLContext::lastErrorString());
+        return nullptr;
+    }
+'''
+WEBPROCESS_SOURCE = Path("Source/WebKit/WebProcess/glib/WebProcessGLib.cpp")
+WEBPROCESS_OLD = '''                PlatformDisplay::setSharedDisplay(PlatformDisplayGBM::create(device->device()));
+                return;
+'''
+WEBPROCESS_NEW = '''                if (auto display = PlatformDisplayGBM::create(device->device())) {
+                    PlatformDisplay::setSharedDisplay(WTF::move(display));
+                    return;
+                }
+'''
+
 
 def apply(root: Path) -> bool:
-    path = root / SOURCE
-    content = path.read_text()
-    if NEW in content:
-        if OLD in content:
-            raise ValueError("mixed EGL bootstrap patch state")
-        return False
-    if content.count(OLD) != 1:
-        raise ValueError("unexpected WPE 2.54.2 surfaceless EGL source")
-    path.write_text(content.replace(OLD, NEW, 1))
-    return True
+    replacements = []
+    for source, old, new in ((SOURCE, OLD, NEW),
+                             (GBM_SOURCE, GBM_OLD, GBM_NEW),
+                             (WEBPROCESS_SOURCE, WEBPROCESS_OLD, WEBPROCESS_NEW)):
+        path = root / source
+        content = path.read_text()
+        if new in content:
+            if old in content:
+                raise ValueError(f"mixed EGL bootstrap patch state: {source}")
+            continue
+        if content.count(old) != 1:
+            raise ValueError(f"unexpected WPE 2.54.2 EGL source: {source}")
+        replacements.append((path, content.replace(old, new, 1)))
+    # Validate every source before writing any file.
+    for path, content in replacements:
+        path.write_text(content)
+    return bool(replacements)
 
 
 if __name__ == "__main__":

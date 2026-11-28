@@ -5,7 +5,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from patch_wpe_egl_bootstrap import NEW, OLD, SOURCE, apply
+from patch_wpe_egl_bootstrap import (NEW, OLD, SOURCE, GBM_SOURCE, GBM_OLD,
+                                     GBM_NEW, WEBPROCESS_SOURCE, WEBPROCESS_OLD,
+                                     WEBPROCESS_NEW, apply)
 
 
 class EGLBootstrapTest(unittest.TestCase):
@@ -15,6 +17,11 @@ class EGLBootstrapTest(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.source = self.root / SOURCE
         self.source.parent.mkdir(parents=True)
+        for source, content in ((GBM_SOURCE, GBM_OLD),
+                                (WEBPROCESS_SOURCE, WEBPROCESS_OLD)):
+            path = self.root / source
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
 
     def test_original_crashing_source_is_repaired_and_idempotent(self):
         self.source.write_text("start\n" + OLD + "end\n")
@@ -34,6 +41,24 @@ class EGLBootstrapTest(unittest.TestCase):
         self.source.write_text(OLD + OLD)
         with self.assertRaisesRegex(ValueError, "unexpected WPE"):
             apply(self.root)
+
+    def test_gbm_failure_and_webprocess_fallback_are_guarded(self):
+        self.source.write_text(OLD)
+        gbm = self.root / GBM_SOURCE
+        webprocess = self.root / WEBPROCESS_SOURCE
+        apply(self.root)
+        self.assertIn(GBM_NEW, gbm.read_text())
+        self.assertIn(WEBPROCESS_NEW, webprocess.read_text())
+
+    def test_gbm_source_drift_leaves_all_files_untouched(self):
+        self.source.write_text(OLD)
+        gbm = self.root / GBM_SOURCE
+        gbm.write_text("unexpected GBM implementation")
+        webprocess = self.root / WEBPROCESS_SOURCE
+        before = (self.source.read_bytes(), gbm.read_bytes(), webprocess.read_bytes())
+        with self.assertRaisesRegex(ValueError, "unexpected WPE"):
+            apply(self.root)
+        self.assertEqual(before, (self.source.read_bytes(), gbm.read_bytes(), webprocess.read_bytes()))
 
 
 if __name__ == "__main__":
