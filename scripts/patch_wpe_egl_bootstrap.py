@@ -20,7 +20,10 @@ GBM_FINAL_OLD = '''    return std::unique_ptr<PlatformDisplayGBM>(new PlatformDi
 GBM_FINAL_NEW = '''    auto display = std::unique_ptr<PlatformDisplayGBM>(new PlatformDisplayGBM(glDisplay.releaseNonNull(), device));
     if (auto* context = display->sharingGLContext()) {
         GLContext::ScopedGLContextCurrent scopedCurrent(*context);
-        if (GLContext::current() == context) {
+        // A GLContext pointer alone does not prove the GBM EGL binding.
+        if (GLContext::current() == context
+            && eglGetCurrentContext() == context->platformContext()
+            && eglGetCurrentDisplay() == display->glDisplay().eglDisplay()) {
 #if USE(LIBEPOXY)
             if (!display->glDisplay().isSoftwareRendered())
 #endif
@@ -138,7 +141,8 @@ GL_SOFTWARE_CONTEXT_NEW = '''    // glGetString describes the CURRENT context, w
             return containsSoftwareRendererName(CStringView::unsafeFromUTF8(rendererName));
     }
 
-    return false;
+    // Unknown renderer identity is not positive evidence of hardware GL.
+    return true;
 '''
 WPE_WAYLAND_SOURCE = Path("Source/WebKit/WPEPlatform/wpe/wayland/WPEDisplayWayland.cpp")
 WPE_WAYLAND_FEEDBACK_OLD = '''    [](void* data, struct zwp_linux_dmabuf_feedback_v1*, struct wl_array* device)

@@ -79,6 +79,8 @@ class EGLBootstrapTest(unittest.TestCase):
         self.assertIn(GBM_FINAL_NEW, gbm.read_text())
         self.assertIn("GLContext::ScopedGLContextCurrent scopedCurrent", gbm.read_text())
         self.assertIn("!display->glDisplay().isSoftwareRendered()", gbm.read_text())
+        self.assertIn("eglGetCurrentDisplay() == display->glDisplay().eglDisplay()", gbm.read_text())
+        self.assertIn("eglGetCurrentContext() == context->platformContext()", gbm.read_text())
 
     def test_failed_render_node_tries_primary_node(self):
         self.source.write_text(OLD)
@@ -186,6 +188,10 @@ class EGLBootstrapTest(unittest.TestCase):
         apply(self.root)
         self.assertIn(GL_SOFTWARE_CONTEXT_NEW, display.read_text())
         self.assertNotIn(GL_SOFTWARE_CONTEXT_OLD, display.read_text())
+        # Falsifying negative: missing/foreign current context must not be
+        # accepted as a positively identified GPU renderer.
+        self.assertIn("Unknown renderer identity is not positive evidence", display.read_text())
+        self.assertTrue(GL_SOFTWARE_CONTEXT_NEW.rstrip().endswith("return true;"))
 
     def test_malformed_wayland_dmabuf_feedback_is_rejected(self):
         self.source.write_text(OLD)
