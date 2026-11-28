@@ -15,6 +15,46 @@ OLD = '''    if (!glDisplay) {
         CRASH();
     }
 '''
+GL_DISPLAY_SOURCE = Path("Source/WebCore/platform/graphics/egl/GLDisplay.cpp")
+GL_DISPLAY_OLD = '''    if (eglInitialize(eglDisplay, nullptr, nullptr) == EGL_FALSE)
+        return nullptr;
+
+    return adoptRef(new GLDisplay(eglDisplay));
+}
+
+GLDisplay::GLDisplay(EGLDisplay eglDisplay)
+    : m_display(eglDisplay)
+{
+    EGLint majorVersion, minorVersion;
+    eglInitialize(m_display, &majorVersion, &minorVersion);
+    m_version.major = majorVersion;
+    m_version.minor = minorVersion;
+
+    const char* extensionsString = eglQueryString(m_display, EGL_EXTENSIONS);
+    auto displayExtensions = StringView::fromLatin1(extensionsString).split(' ');
+'''
+GL_DISPLAY_NEW = '''    EGLint majorVersion = 0;
+    EGLint minorVersion = 0;
+    if (eglInitialize(eglDisplay, &majorVersion, &minorVersion) == EGL_FALSE)
+        return nullptr;
+
+    return adoptRef(new GLDisplay(eglDisplay, majorVersion, minorVersion));
+}
+
+GLDisplay::GLDisplay(EGLDisplay eglDisplay, int majorVersion, int minorVersion)
+    : m_display(eglDisplay)
+{
+    m_version.major = majorVersion;
+    m_version.minor = minorVersion;
+
+    const char* extensionsString = eglQueryString(m_display, EGL_EXTENSIONS);
+    auto displayExtensions = StringView::fromLatin1(extensionsString ? extensionsString : "").split(' ');
+'''
+GL_DISPLAY_HEADER_SOURCE = Path("Source/WebCore/platform/graphics/egl/GLDisplay.h")
+GL_DISPLAY_HEADER_OLD = '''    explicit GLDisplay(EGLDisplay);
+'''
+GL_DISPLAY_HEADER_NEW = '''    GLDisplay(EGLDisplay, int majorVersion, int minorVersion);
+'''
 GST_PLATFORM_SOURCE = Path("Source/WebCore/platform/graphics/gstreamer/PlatformDisplayGStreamer.cpp")
 GST_PLATFORM_OLD = '''    m_gstGLContext = adoptGRef(gst_gl_context_new_wrapped(gstDisplay, reinterpret_cast<guintptr>(context->platformContext()), GST_GL_PLATFORM_EGL, GST_GL_API_GLES2));
     {
@@ -212,6 +252,8 @@ def apply(root: Path) -> bool:
                              (WEBPROCESS_SOURCE, WEBPROCESS_OLD, WEBPROCESS_NEW),
                              (DRM_MANAGER_SOURCE, DRM_MANAGER_OLD, DRM_MANAGER_NEW),
                              (GL_CONTEXT_SOURCE, GL_CONTEXT_OLD, GL_CONTEXT_NEW),
+                             (GL_DISPLAY_SOURCE, GL_DISPLAY_OLD, GL_DISPLAY_NEW),
+                             (GL_DISPLAY_HEADER_SOURCE, GL_DISPLAY_HEADER_OLD, GL_DISPLAY_HEADER_NEW),
                              (GST_PLATFORM_SOURCE, GST_EGL_INCLUDE_OLD, GST_EGL_INCLUDE_NEW),
                              (GST_PLATFORM_SOURCE, GST_PLATFORM_OLD, GST_PLATFORM_NEW),
                              (DRM_MAIN_SOURCE, DRM_MAIN_OLD, DRM_MAIN_NEW),

@@ -16,7 +16,10 @@ from patch_wpe_egl_bootstrap import (NEW, OLD, SOURCE, GBM_SOURCE, GBM_OLD,
                                      DRM_NULL_RENDER_NEW, GL_CONTEXT_SOURCE,
                                      GL_CONTEXT_OLD, GL_CONTEXT_NEW, GST_PLATFORM_SOURCE,
                                      GST_PLATFORM_OLD, GST_PLATFORM_NEW,
-                                     GST_EGL_INCLUDE_OLD, GST_EGL_INCLUDE_NEW, apply)
+                                     GST_EGL_INCLUDE_OLD, GST_EGL_INCLUDE_NEW,
+                                     GL_DISPLAY_SOURCE, GL_DISPLAY_OLD, GL_DISPLAY_NEW,
+                                     GL_DISPLAY_HEADER_SOURCE, GL_DISPLAY_HEADER_OLD,
+                                     GL_DISPLAY_HEADER_NEW, apply)
 
 
 class EGLBootstrapTest(unittest.TestCase):
@@ -30,6 +33,8 @@ class EGLBootstrapTest(unittest.TestCase):
                                 (WEBPROCESS_SOURCE, WEBPROCESS_OLD),
                                 (DRM_MANAGER_SOURCE, DRM_MANAGER_OLD),
                                 (GL_CONTEXT_SOURCE, GL_CONTEXT_OLD),
+                                (GL_DISPLAY_SOURCE, GL_DISPLAY_OLD),
+                                (GL_DISPLAY_HEADER_SOURCE, GL_DISPLAY_HEADER_OLD),
                                 (GST_PLATFORM_SOURCE, GST_EGL_INCLUDE_OLD + GST_PLATFORM_OLD),
                                 (DRM_MAIN_SOURCE, DRM_MAIN_OLD + DRM_NO_EGL_OLD + DRM_NULL_RENDER_OLD)):
             path = self.root / source
@@ -125,6 +130,17 @@ class EGLBootstrapTest(unittest.TestCase):
         self.assertIn("eglGetCurrentContext() != context->platformContext()", patched)
         self.assertIn('error.get() ? error->message : "no error detail"', patched)
         self.assertNotIn(GST_PLATFORM_OLD, patched)
+
+    def test_egl_display_is_initialized_once_with_checked_version(self):
+        self.source.write_text(OLD)
+        display = self.root / GL_DISPLAY_SOURCE
+        header = self.root / GL_DISPLAY_HEADER_SOURCE
+        self.assertEqual(display.read_text().count("eglInitialize("), 2)
+        apply(self.root)
+        self.assertIn(GL_DISPLAY_NEW, display.read_text())
+        self.assertIn(GL_DISPLAY_HEADER_NEW, header.read_text())
+        self.assertEqual(display.read_text().count("eglInitialize("), 1)
+        self.assertNotIn(GL_DISPLAY_OLD, display.read_text())
 
     def test_gbm_source_drift_leaves_all_files_untouched(self):
         self.source.write_text(OLD)
