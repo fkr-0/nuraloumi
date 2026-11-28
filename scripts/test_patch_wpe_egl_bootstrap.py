@@ -68,6 +68,8 @@ class EGLBootstrapTest(unittest.TestCase):
         apply(self.root)
         self.assertIn(GBM_NEW, gbm.read_text())
         self.assertIn(WEBPROCESS_NEW, webprocess.read_text())
+        self.assertIn("if (display->sharingGLContext())", webprocess.read_text())
+        self.assertIn("GBM EGL display has no GLES2 sharing context", webprocess.read_text())
 
     def test_failed_render_node_tries_primary_node(self):
         self.source.write_text(OLD)

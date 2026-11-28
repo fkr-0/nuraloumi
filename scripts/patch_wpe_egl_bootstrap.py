@@ -259,8 +259,11 @@ WEBPROCESS_OLD = '''                PlatformDisplay::setSharedDisplay(PlatformDi
                 return;
 '''
 WEBPROCESS_NEW = '''                if (auto display = PlatformDisplayGBM::create(device->device())) {
-                    PlatformDisplay::setSharedDisplay(WTF::move(display));
-                    return;
+                    if (display->sharingGLContext()) {
+                        PlatformDisplay::setSharedDisplay(WTF::move(display));
+                        return;
+                    }
+                    WTFLogAlways("GBM EGL display has no GLES2 sharing context; trying next platform");
                 }
 '''
 DRM_MANAGER_SOURCE = Path("Source/WebCore/platform/graphics/gbm/DRMDeviceManager.cpp")
