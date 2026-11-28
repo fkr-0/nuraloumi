@@ -6,7 +6,7 @@ from verify_nurabrowser_gpu_frames import verify
 def heartbeat(wall, time, frames, presented, media_time, total, width=640):
     return (f'GET /heartbeat?wall={wall}&time={time}&frames={frames}'
             f'&presented={presented}&mediaTime={media_time}&total={total}'
-            f'&width={width}&height=360&ready=4 HTTP/1.1')
+            f'&width={width}&height=360&ready=4&paused=false&vfc=true&error=none HTTP/1.1')
 
 
 GST_GL = ('GstGLContext EGL activated\n'
@@ -42,6 +42,14 @@ class GpuFramesTest(unittest.TestCase):
 
     def test_browser_error(self):
         self.assertFalse(verify(self.samples + '&error=3', GST_GL)[0])
+
+    def test_paused_or_missing_frame_callback_is_not_playing_gpu_video(self):
+        self.assertFalse(verify(self.samples.replace('paused=false', 'paused=true'), GST_GL)[0])
+        self.assertFalse(verify(self.samples.replace('vfc=true', 'vfc=false'), GST_GL)[0])
+
+    def test_missing_playback_state_is_not_accepted(self):
+        self.assertFalse(verify(self.samples.replace('&paused=false', ''), GST_GL)[0])
+        self.assertFalse(verify(self.samples.replace('&error=none', ''), GST_GL)[0])
 
     def test_no_heartbeat(self):
         self.assertFalse(verify('', GST_GL)[0])

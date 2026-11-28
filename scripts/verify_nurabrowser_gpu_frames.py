@@ -19,6 +19,11 @@ def heartbeats(text):
         if not match:
             continue
         raw = parse_qs(urlsplit("http://localhost/heartbeat?" + match.group(1)).query)
+        # The page must report actual frame callback support and continuous
+        # playback. Missing state must not silently turn into GPU success.
+        if (raw.get("vfc") != ["true"] or raw.get("paused") != ["false"]
+                or raw.get("error") != ["none"]):
+            continue
         try:
             sample = {name: float(raw[name][0]) for name in
                       ("wall", "time", "frames", "presented", "mediaTime",
