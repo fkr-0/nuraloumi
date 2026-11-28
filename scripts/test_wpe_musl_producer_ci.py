@@ -3,6 +3,7 @@
 from pathlib import Path
 import hashlib
 import io
+import re
 import shutil
 import subprocess
 import tarfile
@@ -70,6 +71,50 @@ class WpeMuslProducerCiTests(unittest.TestCase):
             self.builder.index("--target WPEPlatformHeadless --parallel 2"),
             self.builder.index("cmake --build /out/build/webkit --parallel 2"),
         )
+
+    def test_gpu_media_is_mandatory_in_real_cmake_invocation(self):
+        invocation = self.builder.split("cmake -S /out/src/wpewebkit-2.54.2", 1)[1].split("\n# Fail before", 1)[0]
+        for feature in ("ENABLE_VIDEO", "USE_GSTREAMER", "USE_GSTREAMER_GL", "USE_GBM", "USE_LIBDRM"):
+            self.assertIn(f"-D{feature}=ON", invocation)
+            self.assertIn(f'"$feature:BOOL=ON"', self.builder)
+        self.assertIn("GPU media producer requires CI_WPE_MEDIA=1", self.builder)
+        self.assertIn("patch_wpe_egl_bootstrap.py", self.builder)
+        self.assertIn("media_missing=gstgl_context_frame_advance", self.builder)
+
+    def test_gpu_cache_gate_falsifies_disabled_or_missing_features(self):
+        # Execute the actual shell gate extracted from the builder against
+        # synthetic cache fixtures, not a reimplementation of its logic.
+        gate = re.search(
+            r'(for feature in ENABLE_VIDEO USE_GSTREAMER USE_GSTREAMER_GL USE_GBM USE_LIBDRM; do\n.*?\ndone)',
+            self.builder, re.S,
+        )
+        self.assertIsNotNone(gate)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "CMakeCache.txt"
+            def check(entries):
+                path.write_text("\n".join(f"{key}:BOOL={value}" for key, value in entries.items()) + "\n")
+                return subprocess.run(
+                    ["sh", "-c", gate.group(1).replace("/out/build/webkit/CMakeCache.txt", str(path))],
+                    capture_output=True, text=True, timeout=5,
+                )
+            good = dict.fromkeys(("ENABLE_VIDEO", "USE_GSTREAMER", "USE_GSTREAMER_GL", "USE_GBM", "USE_LIBDRM"), "ON")
+            self.assertEqual(check(good).returncode, 0)
+            for feature in good:
+                bad = dict(good, **{feature: "OFF"})
+                result = check(bad)
+                self.assertNotEqual(result.returncode, 0, feature)
+                self.assertIn(feature, result.stderr)
+                missing = dict(good)
+                del missing[feature]
+                self.assertNotEqual(check(missing).returncode, 0, feature)
+
+    def test_required_gst_factories_are_probed_before_build(self):
+        probe = self.builder.split("for factory in glupload glcolorconvert", 1)[1].split("\ndone", 1)[0]
+        self.assertIn("gst-inspect-1.0", probe)
+        self.assertIn("exit 2", probe)
+        self.assertLess(self.builder.index("missing GStreamer factory"), self.builder.index("cmake --build /out/build/webkit"))
+        archive_line = next(line for line in self.builder.splitlines() if line.startswith("tar -C /out -cf /out/nurabrowser-wpe-musl-candidate.tar"))
+        self.assertIn("GSTREAMER-VERSION.txt GSTREAMER-FACTORIES.txt", archive_line)
 
     def test_timeout_interval_is_accepted_by_coreutils(self):
         result = subprocess.run(

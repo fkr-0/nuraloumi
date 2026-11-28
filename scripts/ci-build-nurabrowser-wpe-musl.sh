@@ -24,20 +24,24 @@ apk add --no-cache \
   libgcrypt-dev libsoup3-dev libtasn1-dev libxkbcommon-dev libxml2-dev libxslt-dev hyphen-dev \
   libpng-dev sqlite-dev libwebp-dev zlib-dev freetype-dev \
   json-glib-dev wayland-dev wayland-protocols mesa-dev libdrm-dev \
-  gettext-dev libseccomp-dev bubblewrap xdg-dbus-proxy
-if [ "${CI_WPE_MEDIA:-0}" = 1 ]; then
-  apk add --no-cache gstreamer-dev gst-plugins-base-dev gst-plugins-bad-dev \
-    gst-plugins-good gst-plugins-bad gst-libav gst-plugins-base
-  media_video=ON
-  media_audio=ON
-  media_gstreamer=ON
-  media_gbm=ON
-else
-  media_video=OFF
-  media_audio=OFF
-  media_gstreamer=OFF
-  media_gbm=OFF
-fi
+  gettext-dev libseccomp-dev bubblewrap xdg-dbus-proxy \
+  gstreamer-dev gstreamer-tools gst-plugins-base-dev gst-plugins-bad-dev \
+  gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav
+
+# Media is a required producer feature, not an opt-in CPU-only diagnostic.
+case "${CI_WPE_MEDIA:-1}" in
+  1) ;;
+  *) echo 'GPU media producer requires CI_WPE_MEDIA=1' >&2; exit 2 ;;
+esac
+
+# These factories are needed for upload/convert and ordinary demux/decode.
+# A present .so alone does not prove a usable factory; inspect registration.
+for factory in glupload glcolorconvert appsrc decodebin h264parse avdec_h264; do
+  gst-inspect-1.0 "$factory" >/dev/null 2>&1 || {
+    echo "missing GStreamer factory: $factory" >&2
+    exit 2
+  }
+done
 
 mkdir -p /out/src /out/build /out/stage
 printf '%s  %s\n' \
@@ -92,11 +96,12 @@ if link not in text:
         raise SystemExit(f"unexpected WPE 2.54.2 target layout: {cmake}")
     cmake.write_text(text.replace(needle, needle + link, 1))
 PY
-if [ "${CI_WPE_MEDIA:-0}" = 1 ]; then
-  # The WebProcess tries its hardware GBM display before surfaceless EGL.
-  # A supported client extension alone cannot guarantee eglInitialize.
+  # The WPE WebProcess GBM/EGL path is patched by the separately owned lane A.
+  test -f /work/scripts/patch_wpe_egl_bootstrap.py || {
+    echo 'missing source-backed WPE GBM/EGL bootstrap patch' >&2
+    exit 2
+  }
   python3 /work/scripts/patch_wpe_egl_bootstrap.py /out/src/wpewebkit-2.54.2
-fi
 fi
 
 # Tegra2: ARMv7 hardfloat, VFPv3-D16, no NEON or hardware division.
@@ -118,9 +123,9 @@ cmake -S /out/src/wpewebkit-2.54.2 -B /out/build/webkit -G Ninja \
   -DENABLE_WPE_PLATFORM=ON -DENABLE_WPE_PLATFORM_WAYLAND=ON \
   -DENABLE_WPE_PLATFORM_HEADLESS=ON -DENABLE_WPE_PLATFORM_DRM=OFF \
   -DENABLE_WPE_LEGACY_API=OFF -DENABLE_BUBBLEWRAP_SANDBOX=ON \
-  -DENABLE_GPU_PROCESS=OFF -DUSE_GBM="$media_gbm" -DUSE_LIBDRM="$media_gbm" \
-  -DENABLE_VIDEO="$media_video" -DENABLE_WEB_AUDIO="$media_audio" -DENABLE_WEBGL=OFF -DUSE_GSTREAMER="$media_gstreamer" \
-  -DUSE_GSTREAMER_GL="$media_gstreamer" \
+  -DENABLE_GPU_PROCESS=OFF -DUSE_GBM=ON -DUSE_LIBDRM=ON \
+  -DENABLE_VIDEO=ON -DENABLE_WEB_AUDIO=ON -DENABLE_WEBGL=OFF -DUSE_GSTREAMER=ON \
+  -DUSE_GSTREAMER_GL=ON \
   -DENABLE_MEDIA_STREAM=OFF -DENABLE_MEDIA_RECORDER=OFF \
   -DENABLE_INTROSPECTION=OFF -DENABLE_DOCUMENTATION=OFF \
   -DENABLE_SPELLCHECK=OFF -DENABLE_SPEECH_SYNTHESIS=OFF \
@@ -134,14 +139,12 @@ grep -Fx 'CMAKE_SYSTEM_PROCESSOR:INTERNAL=armv7l' /out/build/webkit/CMakeCache.t
   echo 'WPE CMake did not select the ARMv7 target processor' >&2
   exit 2
 }
-if [ "${CI_WPE_MEDIA:-0}" = 1 ]; then
-  for feature in ENABLE_VIDEO USE_GSTREAMER USE_GSTREAMER_GL USE_GBM USE_LIBDRM; do
-    grep -Fx "$feature:BOOL=ON" /out/build/webkit/CMakeCache.txt >/dev/null || {
-      echo "GPU media feature not enabled: $feature" >&2
-      exit 2
-    }
-  done
-fi
+for feature in ENABLE_VIDEO USE_GSTREAMER USE_GSTREAMER_GL USE_GBM USE_LIBDRM; do
+  grep -Fx "$feature:BOOL=ON" /out/build/webkit/CMakeCache.txt >/dev/null || {
+    echo "required GPU media CMakeCache feature missing: $feature" >&2
+    exit 2
+  }
+done
 grep -Fx 'USE_MIMALLOC:BOOL=ON' /out/build/webkit/CMakeCache.txt >/dev/null || {
   echo 'WPE CMake did not select the ARMv7 mimalloc backend' >&2
   exit 2
@@ -171,6 +174,16 @@ test -x /out/stage/usr/libexec/nuraloumi/browser/nurabrowser-core
 test -x /out/stage/usr/libexec/nuraloumi/browser/libexec/WPEWebProcess
 test -x /out/stage/usr/libexec/nuraloumi/browser/libexec/WPENetworkProcess
 
+# GStreamer plugins are dlopen dependencies installed by Alpine, not linked
+# dependencies of the engine ELF. Preserve inventory for downstream packaging;
+# this does NOT qualify the staged tree as self-contained or device-ready.
+gst-inspect-1.0 --version > /out/GSTREAMER-VERSION.txt
+: > /out/GSTREAMER-FACTORIES.txt
+for factory in glupload glcolorconvert appsrc decodebin h264parse avdec_h264; do
+  printf 'factory=%s\n' "$factory" >> /out/GSTREAMER-FACTORIES.txt
+  gst-inspect-1.0 "$factory" | sed -n '/^[[:space:]]*Filename[[:space:]]/p' >> /out/GSTREAMER-FACTORIES.txt
+done
+
 # Deliberately omit runtime.json and every PASS qualification: this install
 # tree lacks complete shared-library/dlopen closure and device sandbox/pixel
 # evidence, so package/xtask must reject it.
@@ -182,9 +195,10 @@ test -x /out/stage/usr/libexec/nuraloumi/browser/libexec/WPENetworkProcess
   echo 'runtime_qualification=UNQUALIFIED'
   echo 'device_deployment=FORBIDDEN'
   echo 'missing=transitive_elf_dlopen_sandbox_real_pixels'
+  echo 'media_missing=gstgl_context_frame_advance'
 } > /out/CANDIDATE-ONLY.txt
 apk info -vv > /out/ALPINE-PACKAGES.txt
 (cd /out/stage && find . -type f -exec sha256sum '{}' + | sort > /out/STAGED-SHA256SUMS.txt)
-tar -C /out -cf /out/nurabrowser-wpe-musl-candidate.tar stage CANDIDATE-ONLY.txt ALPINE-PACKAGES.txt STAGED-SHA256SUMS.txt
+tar -C /out -cf /out/nurabrowser-wpe-musl-candidate.tar stage CANDIDATE-ONLY.txt ALPINE-PACKAGES.txt STAGED-SHA256SUMS.txt GSTREAMER-VERSION.txt GSTREAMER-FACTORIES.txt
 sha256sum /out/nurabrowser-wpe-musl-candidate.tar > /out/SHA256SUMS.txt
 echo 'WPE_ARMV7_MUSL_CANDIDATE=BUILT qualification=UNQUALIFIED'
