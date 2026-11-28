@@ -5,6 +5,7 @@ Inputs are collected by the private SL101 qualifier, not synthesized here.
 Neither a page load nor a software texture upload proves GPU decode.
 """
 import argparse
+import math
 import re
 import sys
 from pathlib import Path
@@ -18,31 +19,48 @@ def heartbeats(text):
         if not match:
             continue
         raw = parse_qs(urlsplit("http://localhost/heartbeat?" + match.group(1)).query)
+        # The page must report actual frame callback support and continuous
+        # playback. Missing state must not silently turn into GPU success.
+        if (raw.get("vfc") != ["true"] or raw.get("paused") != ["false"]
+                or raw.get("error") != ["none"]):
+            continue
         try:
             sample = {name: float(raw[name][0]) for name in
                       ("wall", "time", "frames", "presented", "mediaTime",
                        "total", "width", "height", "ready")}
         except (KeyError, IndexError, ValueError):
             continue
+        if not all(math.isfinite(value) for value in sample.values()):
+            continue
         samples.append(sample)
     return samples
 
 
 def verify(heartbeat_log, gst_log, *, min_seconds=10):
-    if re.search(r"(?:context lost|egl_bad_context|gst_gl_context.*failed|"
+    if re.search(r"(?:context lost|EGL_BAD_[A-Z_]+|EGL_CONTEXT_LOST|egl_not_initialized|"
+                 r"eglInitialize[^\n]*failed|gst_gl_context.*failed|"
                  r"not-negotiated|GST_FLOW_NOT_NEGOTIATED)", gst_log, re.I):
         return False, "GL context loss or caps negotiation failure"
     if re.search(r"(?:[?&]error=)(?!none(?:&|\s|$))", heartbeat_log, re.I):
         return False, "browser reported media playback error"
     samples = heartbeats(heartbeat_log)
+    if len(samples) != len(re.findall(r"/heartbeat\?", heartbeat_log)):
+        return False, "incomplete or invalid browser heartbeat"
     if len(samples) < 2:
         return False, "missing consecutive complete browser heartbeats"
+    for previous, current in zip(samples, samples[1:]):
+        if current["wall"] <= previous["wall"]:
+            return False, "unordered or non-advancing heartbeat wall clock"
+        if any(current[key] < previous[key] for key in
+               ("time", "frames", "presented", "mediaTime", "total")):
+            return False, "playback counters rewound during observation"
     first, last = samples[0], samples[-1]
     if last["wall"] - first["wall"] < min_seconds:
         return False, "insufficient observation duration"
     if last["width"] <= 0 or last["height"] <= 0 or last["ready"] < 2:
         return False, "video never reached decoded dimensions/current data"
-    advanced = (last["presented"] > first["presented"] and
+    advanced = (last["frames"] > first["frames"] and
+                last["presented"] > first["presented"] and
                 last["mediaTime"] > first["mediaTime"] and
                 last["time"] > first["time"])
     if not advanced:
@@ -59,7 +77,8 @@ def verify(heartbeat_log, gst_log, *, min_seconds=10):
                         r"(?:EGL|egl).*?(?:GstGLContext|gst_gl_context)", gst_log)
     if not (gl_caps and gl_buffer and context):
         return False, "missing EGL-context/GLMemory caps and buffer evidence"
-    if re.search(r"LIBGL_ALWAYS_SOFTWARE=1|GALLIUM_DRIVER=softpipe|llvmpipe", gst_log):
+    if re.search(r"LIBGL_ALWAYS_SOFTWARE=1|GALLIUM_DRIVER=(?:softpipe|llvmpipe)|"
+                 r"(?:softpipe|llvmpipe|swrast)", gst_log, re.I):
         return False, "software GL renderer detected"
     return True, "advancing browser frames with EGL and GLMemory buffer evidence"
 
