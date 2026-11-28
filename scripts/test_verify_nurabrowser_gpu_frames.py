@@ -47,6 +47,29 @@ class GpuFramesTest(unittest.TestCase):
         self.assertFalse(verify('\n'.join((heartbeat(0, 1, 1, 1, 1, 1),
                                            heartbeat(15, 1, 2, 2, 1, 2))), GST_GL)[0])
 
+    def test_presented_counter_without_decoded_frames_is_not_success(self):
+        misleading = '\n'.join((heartbeat(0, 1, 1, 1, 1, 1),
+                                heartbeat(15, 16, 1, 330, 16, 330)))
+        self.assertFalse(verify(misleading, GST_GL)[0])
+
+    def test_nonfinite_heartbeat_is_not_evidence(self):
+        misleading = '\n'.join((heartbeat(0, 1, 1, 1, 1, 1),
+                                heartbeat(15, 16, float('nan'), 330, 16, 330)))
+        self.assertFalse(verify(misleading, GST_GL)[0])
+
+    def test_invalid_middle_heartbeat_cannot_be_skipped(self):
+        misleading = '\n'.join((heartbeat(0, 1, 1, 1, 1, 1),
+                                heartbeat(7, 8, float('nan'), 150, 8, 150),
+                                heartbeat(15, 16, 330, 330, 16, 330)))
+        self.assertFalse(verify(misleading, GST_GL)[0])
+
+    def test_reordered_and_rewinding_samples_are_not_evidence(self):
+        misleading = '\n'.join((heartbeat(0, 1, 1, 1, 1, 1),
+                                heartbeat(10, 11, 200, 200, 11, 200),
+                                heartbeat(5, 6, 100, 100, 6, 100),
+                                heartbeat(15, 16, 330, 330, 16, 330)))
+        self.assertFalse(verify(misleading, GST_GL)[0])
+
 
 if __name__ == '__main__':
     unittest.main()
