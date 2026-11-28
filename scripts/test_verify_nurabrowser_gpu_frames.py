@@ -29,6 +29,8 @@ class GpuFramesTest(unittest.TestCase):
     def test_software_sink_is_not_gpu(self):
         self.assertFalse(verify(self.samples, 'video/x-raw,format=I420\n')[0])
         self.assertFalse(verify(self.samples, GST_GL + 'GALLIUM_DRIVER=softpipe')[0])
+        self.assertFalse(verify(self.samples, GST_GL + 'OpenGL renderer: LLVMpipe (LLVM 19)')[0])
+        self.assertFalse(verify(self.samples, GST_GL + 'EGL_VENDOR: Mesa swrast')[0])
 
     def test_invalid_caps(self):
         self.assertFalse(verify(self.samples, GST_GL.replace('GLMemory', 'SystemMemory'))[0])
@@ -36,6 +38,7 @@ class GpuFramesTest(unittest.TestCase):
     def test_context_loss_or_missing_context(self):
         self.assertFalse(verify(self.samples, GST_GL.replace('GstGLContext EGL activated', 'EGL_FAILED'))[0])
         self.assertFalse(verify(self.samples, GST_GL + 'GstGLContext context lost')[0])
+        self.assertFalse(verify(self.samples, GST_GL + 'eglInitialize failed: EGL_NOT_INITIALIZED')[0])
 
     def test_browser_error(self):
         self.assertFalse(verify(self.samples + '&error=3', GST_GL)[0])

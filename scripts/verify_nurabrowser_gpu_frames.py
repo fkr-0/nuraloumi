@@ -32,7 +32,8 @@ def heartbeats(text):
 
 
 def verify(heartbeat_log, gst_log, *, min_seconds=10):
-    if re.search(r"(?:context lost|egl_bad_context|gst_gl_context.*failed|"
+    if re.search(r"(?:context lost|egl_bad_context|egl_not_initialized|"
+                 r"eglInitialize[^\n]*failed|gst_gl_context.*failed|"
                  r"not-negotiated|GST_FLOW_NOT_NEGOTIATED)", gst_log, re.I):
         return False, "GL context loss or caps negotiation failure"
     if re.search(r"(?:[?&]error=)(?!none(?:&|\s|$))", heartbeat_log, re.I):
@@ -71,7 +72,8 @@ def verify(heartbeat_log, gst_log, *, min_seconds=10):
                         r"(?:EGL|egl).*?(?:GstGLContext|gst_gl_context)", gst_log)
     if not (gl_caps and gl_buffer and context):
         return False, "missing EGL-context/GLMemory caps and buffer evidence"
-    if re.search(r"LIBGL_ALWAYS_SOFTWARE=1|GALLIUM_DRIVER=softpipe|llvmpipe", gst_log):
+    if re.search(r"LIBGL_ALWAYS_SOFTWARE=1|GALLIUM_DRIVER=(?:softpipe|llvmpipe)|"
+                 r"(?:softpipe|llvmpipe|swrast)", gst_log, re.I):
         return False, "software GL renderer detected"
     return True, "advancing browser frames with EGL and GLMemory buffer evidence"
 
