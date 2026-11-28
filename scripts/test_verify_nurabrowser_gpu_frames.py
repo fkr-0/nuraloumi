@@ -39,6 +39,8 @@ class GpuFramesTest(unittest.TestCase):
         self.assertFalse(verify(self.samples, GST_GL.replace('GstGLContext EGL activated', 'EGL_FAILED'))[0])
         self.assertFalse(verify(self.samples, GST_GL + 'GstGLContext context lost')[0])
         self.assertFalse(verify(self.samples, GST_GL + 'eglInitialize failed: EGL_NOT_INITIALIZED')[0])
+        self.assertFalse(verify(self.samples, GST_GL + 'eglMakeCurrent: EGL_BAD_MATCH')[0])
+        self.assertFalse(verify(self.samples, GST_GL + 'eglCreateContext: EGL_BAD_DISPLAY')[0])
 
     def test_browser_error(self):
         self.assertFalse(verify(self.samples + '&error=3', GST_GL)[0])

@@ -37,7 +37,7 @@ def heartbeats(text):
 
 
 def verify(heartbeat_log, gst_log, *, min_seconds=10):
-    if re.search(r"(?:context lost|egl_bad_context|egl_not_initialized|"
+    if re.search(r"(?:context lost|EGL_BAD_[A-Z_]+|EGL_CONTEXT_LOST|egl_not_initialized|"
                  r"eglInitialize[^\n]*failed|gst_gl_context.*failed|"
                  r"not-negotiated|GST_FLOW_NOT_NEGOTIATED)", gst_log, re.I):
         return False, "GL context loss or caps negotiation failure"
