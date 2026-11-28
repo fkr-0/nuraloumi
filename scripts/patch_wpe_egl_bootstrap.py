@@ -15,6 +15,21 @@ OLD = '''    if (!glDisplay) {
         CRASH();
     }
 '''
+GBM_FINAL_OLD = '''    return std::unique_ptr<PlatformDisplayGBM>(new PlatformDisplayGBM(glDisplay.releaseNonNull(), device));
+'''
+GBM_FINAL_NEW = '''    auto display = std::unique_ptr<PlatformDisplayGBM>(new PlatformDisplayGBM(glDisplay.releaseNonNull(), device));
+    if (auto* context = display->sharingGLContext()) {
+        GLContext::ScopedGLContextCurrent scopedCurrent(*context);
+        if (GLContext::current() == context) {
+#if USE(LIBEPOXY)
+            if (!display->glDisplay().isSoftwareRendered())
+#endif
+                return display;
+        }
+    }
+    WTFLogAlways("GBM EGL display has no usable hardware GLES2 sharing context");
+    return nullptr;
+'''
 GL_CONFIG_OLD = '''    EGLint numberConfigsReturned;
     Vector<EGLConfig> configs(count);
     if (!eglChooseConfig(display, attributeList, reinterpret_cast<EGLConfig*>(configs.mutableSpan().data()), count, &numberConfigsReturned) || !numberConfigsReturned) {
@@ -94,6 +109,51 @@ GL_DISPLAY_HEADER_SOURCE = Path("Source/WebCore/platform/graphics/egl/GLDisplay.
 GL_DISPLAY_HEADER_OLD = '''    explicit GLDisplay(EGLDisplay);
 '''
 GL_DISPLAY_HEADER_NEW = '''    GLDisplay(EGLDisplay, int majorVersion, int minorVersion);
+'''
+GL_SOFTWARE_NAME_OLD = '''            "llvmpipe"_s,
+            "swrast"_s,
+'''
+GL_SOFTWARE_NAME_NEW = '''            "llvmpipe"_s,
+            "softpipe"_s,
+            "swrast"_s,
+'''
+GL_SOFTWARE_DEVICE_OLD = '''                if (eglQueryDeviceAttribEXT(eglDevice, EGL_DEVICE_TYPE_EXT, &deviceType))
+                    return deviceType == EGL_DEVICE_TYPE_CPU_EXT;
+'''
+GL_SOFTWARE_DEVICE_NEW = '''                // A non-CPU device type does not prove this GL context is
+                // hardware-rendered: it may still use a software fallback.
+                if (eglQueryDeviceAttribEXT(eglDevice, EGL_DEVICE_TYPE_EXT, &deviceType)
+                    && deviceType == EGL_DEVICE_TYPE_CPU_EXT)
+                    return true;
+'''
+GL_SOFTWARE_CONTEXT_OLD = '''    if (const char* rendererName = reinterpret_cast<const char*>(glGetString(GL_RENDERER)))
+        return containsSoftwareRendererName(CStringView::unsafeFromUTF8(rendererName));
+
+    return false;
+'''
+GL_SOFTWARE_CONTEXT_NEW = '''    // glGetString describes the CURRENT context, which may belong to another
+    // EGL display or no context at all. Never classify this display from it.
+    if (eglGetCurrentDisplay() == m_display && eglGetCurrentContext() != EGL_NO_CONTEXT) {
+        if (const char* rendererName = reinterpret_cast<const char*>(glGetString(GL_RENDERER)))
+            return containsSoftwareRendererName(CStringView::unsafeFromUTF8(rendererName));
+    }
+
+    return false;
+'''
+WPE_WAYLAND_SOURCE = Path("Source/WebKit/WPEPlatform/wpe/wayland/WPEDisplayWayland.cpp")
+WPE_WAYLAND_FEEDBACK_OLD = '''    [](void* data, struct zwp_linux_dmabuf_feedback_v1*, struct wl_array* device)
+    {
+        dev_t deviceID;
+        memcpy(&deviceID, device->data, sizeof(dev_t));
+'''
+WPE_WAYLAND_FEEDBACK_NEW = '''    [](void* data, struct zwp_linux_dmabuf_feedback_v1*, struct wl_array* device)
+    {
+        // The protocol carries exactly one dev_t; reject malformed feedback
+        // before reading outside the Wayland array or selecting a DRM device.
+        if (!device || device->size != sizeof(dev_t))
+            return;
+        dev_t deviceID;
+        memcpy(&deviceID, device->data, sizeof(dev_t));
 '''
 GST_PLATFORM_SOURCE = Path("Source/WebCore/platform/graphics/gstreamer/PlatformDisplayGStreamer.cpp")
 GST_PLATFORM_OLD = '''    m_gstGLContext = adoptGRef(gst_gl_context_new_wrapped(gstDisplay, reinterpret_cast<guintptr>(context->platformContext()), GST_GL_PLATFORM_EGL, GST_GL_API_GLES2));
@@ -292,12 +352,17 @@ def apply(root: Path) -> bool:
     for source, old, new in ((SOURCE, OLD, NEW),
                              (GBM_SOURCE, GBM_OLD, GBM_NEW),
                              (GBM_SOURCE, GBM_EXTENSION_OLD, GBM_EXTENSION_NEW),
+                             (GBM_SOURCE, GBM_FINAL_OLD, GBM_FINAL_NEW),
                              (WEBPROCESS_SOURCE, WEBPROCESS_OLD, WEBPROCESS_NEW),
                              (DRM_MANAGER_SOURCE, DRM_MANAGER_OLD, DRM_MANAGER_NEW),
                              (GL_CONTEXT_SOURCE, GL_CONTEXT_OLD, GL_CONTEXT_NEW),
                              (GL_CONTEXT_SOURCE, GL_CONFIG_OLD, GL_CONFIG_NEW),
                              (GL_DISPLAY_SOURCE, GL_DISPLAY_OLD, GL_DISPLAY_NEW),
+                             (GL_DISPLAY_SOURCE, GL_SOFTWARE_NAME_OLD, GL_SOFTWARE_NAME_NEW),
+                             (GL_DISPLAY_SOURCE, GL_SOFTWARE_DEVICE_OLD, GL_SOFTWARE_DEVICE_NEW),
+                             (GL_DISPLAY_SOURCE, GL_SOFTWARE_CONTEXT_OLD, GL_SOFTWARE_CONTEXT_NEW),
                              (GL_DISPLAY_HEADER_SOURCE, GL_DISPLAY_HEADER_OLD, GL_DISPLAY_HEADER_NEW),
+                             (WPE_WAYLAND_SOURCE, WPE_WAYLAND_FEEDBACK_OLD, WPE_WAYLAND_FEEDBACK_NEW),
                              (GST_PLATFORM_SOURCE, GST_EGL_INCLUDE_OLD, GST_EGL_INCLUDE_NEW),
                              (GST_PLATFORM_SOURCE, GST_PLATFORM_OLD, GST_PLATFORM_NEW),
                              (DRM_MAIN_SOURCE, DRM_MAIN_OLD, DRM_MAIN_NEW),

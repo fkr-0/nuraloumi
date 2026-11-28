@@ -20,7 +20,13 @@ from patch_wpe_egl_bootstrap import (NEW, OLD, SOURCE, GBM_SOURCE, GBM_OLD,
                                      GL_DISPLAY_SOURCE, GL_DISPLAY_OLD, GL_DISPLAY_NEW,
                                      GL_DISPLAY_HEADER_SOURCE, GL_DISPLAY_HEADER_OLD,
                                      GL_DISPLAY_HEADER_NEW, GL_CONFIG_OLD,
-                                     GL_CONFIG_NEW, apply)
+                                     GL_CONFIG_NEW, GL_SOFTWARE_NAME_OLD,
+                                     GL_SOFTWARE_NAME_NEW, GL_SOFTWARE_DEVICE_OLD,
+                                     GL_SOFTWARE_DEVICE_NEW, GL_SOFTWARE_CONTEXT_OLD,
+                                     GL_SOFTWARE_CONTEXT_NEW, WPE_WAYLAND_SOURCE,
+                                     WPE_WAYLAND_FEEDBACK_OLD,
+                                     WPE_WAYLAND_FEEDBACK_NEW, GBM_FINAL_OLD,
+                                     GBM_FINAL_NEW, apply)
 
 
 class EGLBootstrapTest(unittest.TestCase):
@@ -30,12 +36,13 @@ class EGLBootstrapTest(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.source = self.root / SOURCE
         self.source.parent.mkdir(parents=True)
-        for source, content in ((GBM_SOURCE, GBM_OLD + GBM_EXTENSION_OLD),
+        for source, content in ((GBM_SOURCE, GBM_OLD + GBM_EXTENSION_OLD + GBM_FINAL_OLD),
                                 (WEBPROCESS_SOURCE, WEBPROCESS_OLD),
                                 (DRM_MANAGER_SOURCE, DRM_MANAGER_OLD),
                                 (GL_CONTEXT_SOURCE, GL_CONTEXT_OLD + GL_CONFIG_OLD),
-                                (GL_DISPLAY_SOURCE, GL_DISPLAY_OLD),
+                                (GL_DISPLAY_SOURCE, GL_DISPLAY_OLD + GL_SOFTWARE_NAME_OLD + GL_SOFTWARE_DEVICE_OLD + GL_SOFTWARE_CONTEXT_OLD),
                                 (GL_DISPLAY_HEADER_SOURCE, GL_DISPLAY_HEADER_OLD),
+                                (WPE_WAYLAND_SOURCE, WPE_WAYLAND_FEEDBACK_OLD),
                                 (GST_PLATFORM_SOURCE, GST_EGL_INCLUDE_OLD + GST_PLATFORM_OLD),
                                 (DRM_MAIN_SOURCE, DRM_MAIN_OLD + DRM_NO_EGL_OLD + DRM_NULL_RENDER_OLD)):
             path = self.root / source
@@ -69,7 +76,9 @@ class EGLBootstrapTest(unittest.TestCase):
         self.assertIn(GBM_NEW, gbm.read_text())
         self.assertIn(WEBPROCESS_NEW, webprocess.read_text())
         self.assertIn("if (display->sharingGLContext())", webprocess.read_text())
-        self.assertIn("GBM EGL display has no GLES2 sharing context", webprocess.read_text())
+        self.assertIn(GBM_FINAL_NEW, gbm.read_text())
+        self.assertIn("GLContext::ScopedGLContextCurrent scopedCurrent", gbm.read_text())
+        self.assertIn("!display->glDisplay().isSoftwareRendered()", gbm.read_text())
 
     def test_failed_render_node_tries_primary_node(self):
         self.source.write_text(OLD)
@@ -154,6 +163,37 @@ class EGLBootstrapTest(unittest.TestCase):
         self.assertIn(GL_CONFIG_NEW, patched)
         self.assertIn("configs.shrink(numberConfigsReturned);", patched)
         self.assertIn("if (!eglGetConfigAttrib(display, value, EGL_RED_SIZE", patched)
+
+    def test_softpipe_is_detected_as_software_renderer(self):
+        self.source.write_text(OLD)
+        display = self.root / GL_DISPLAY_SOURCE
+        self.assertNotIn('"softpipe"_s', display.read_text())
+        apply(self.root)
+        self.assertIn(GL_SOFTWARE_NAME_NEW, display.read_text())
+
+    def test_non_cpu_egl_device_does_not_hide_software_gl_renderer(self):
+        self.source.write_text(OLD)
+        display = self.root / GL_DISPLAY_SOURCE
+        self.assertIn(GL_SOFTWARE_DEVICE_OLD, display.read_text())
+        apply(self.root)
+        self.assertIn(GL_SOFTWARE_DEVICE_NEW, display.read_text())
+        self.assertNotIn(GL_SOFTWARE_DEVICE_OLD, display.read_text())
+
+    def test_gl_renderer_name_is_not_read_from_foreign_egl_context(self):
+        self.source.write_text(OLD)
+        display = self.root / GL_DISPLAY_SOURCE
+        self.assertIn(GL_SOFTWARE_CONTEXT_OLD, display.read_text())
+        apply(self.root)
+        self.assertIn(GL_SOFTWARE_CONTEXT_NEW, display.read_text())
+        self.assertNotIn(GL_SOFTWARE_CONTEXT_OLD, display.read_text())
+
+    def test_malformed_wayland_dmabuf_feedback_is_rejected(self):
+        self.source.write_text(OLD)
+        wayland = self.root / WPE_WAYLAND_SOURCE
+        self.assertIn(WPE_WAYLAND_FEEDBACK_OLD, wayland.read_text())
+        apply(self.root)
+        self.assertIn(WPE_WAYLAND_FEEDBACK_NEW, wayland.read_text())
+        self.assertNotIn(WPE_WAYLAND_FEEDBACK_OLD, wayland.read_text())
 
     def test_gbm_source_drift_leaves_all_files_untouched(self):
         self.source.write_text(OLD)
