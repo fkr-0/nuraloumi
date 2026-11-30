@@ -95,6 +95,8 @@ class WpeMuslProducerCiTests(unittest.TestCase):
         self.assertIn("media_video=ON", self.builder)
         self.assertIn("media_gstreamer=ON", self.builder)
         self.assertIn("media_video=OFF", self.builder)
+        self.assertIn("gst-plugins-bad-dev", self.builder)
+        self.assertIn("pkg-config --exists gstreamer-mpegts-1.0 gstreamer-codecparsers-1.0", self.builder)
 
     def test_opt_in_gbm_renderpath_requires_libdrm_and_fresh_candidate(self):
         # Actual Grate hardware does not support WPE's default GLES2 texture

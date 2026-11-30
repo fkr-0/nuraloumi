@@ -43,8 +43,11 @@ apk add --no-cache \
   json-glib-dev wayland-dev wayland-protocols mesa-dev libdrm-dev \
   gettext-dev libseccomp-dev bubblewrap xdg-dbus-proxy
 if [ "${CI_WPE_MEDIA:-0}" = 1 ]; then
-  apk add --no-cache gstreamer-dev gst-plugins-base-dev gst-plugins-good \
-    gst-plugins-bad gst-libav gst-plugins-base
+  # WPE's GStreamerChecks requires the mpegts and codecparsers .pc files,
+  # which Alpine packages in gst-plugins-bad-dev, not gst-plugins-bad.
+  apk add --no-cache gstreamer-dev gst-plugins-base-dev gst-plugins-bad-dev \
+    gst-plugins-good gst-libav gst-plugins-base
+  pkg-config --exists gstreamer-mpegts-1.0 gstreamer-codecparsers-1.0
   media_video=ON
   media_audio=ON
   media_gstreamer=ON
