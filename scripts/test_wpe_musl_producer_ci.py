@@ -79,6 +79,54 @@ class WpeMuslProducerCiTests(unittest.TestCase):
         self.assertNotIn("setup-qemu-action", job)
         self.assertNotIn("qemu-arm-static", job)
 
+    def test_opt_in_media_candidate_is_fresh_and_never_the_default(self):
+        # A source-only CI_WPE_MEDIA gate is inert unless the hosted producer
+        # forwards it. Normal pull requests retain the previous no-video build.
+        self.assertIn("      media_enabled:", self.workflow)
+        self.assertIn("        default: false", self.workflow.split(
+            "      media_enabled:", 1)[1].split("      resume_run_id:", 1)[0])
+        self.assertIn(
+            "-e CI_WPE_MEDIA=\"${{ github.event_name == 'workflow_dispatch' && inputs.media_enabled && '1' || '0' }}\"",
+            self.workflow,
+        )
+        self.assertIn("MEDIA_ENABLED:", self.workflow)
+        self.assertIn("Media-enabled WPE requires a fresh build", self.workflow)
+        self.assertIn("media builds require a fresh isolated /out", self.builder)
+        self.assertIn("media_video=ON", self.builder)
+        self.assertIn("media_gstreamer=ON", self.builder)
+        self.assertIn("media_video=OFF", self.builder)
+
+    def test_opt_in_gbm_renderpath_requires_libdrm_and_fresh_candidate(self):
+        # Actual Grate hardware does not support WPE's default GLES2 texture
+        # FBO (0x8cdd). The separately qualified GBM EGLImage renderbuffer
+        # requires both upstream USE_GBM and its USE_LIBDRM dependency.
+        job = self.workflow.split("  native-armv7-musl-wpe-candidate:", 1)[1]
+        self.assertIn("      gpu_gbm_enabled:", self.workflow)
+        declaration = self.workflow.split(
+            "      gpu_gbm_enabled:", 1
+        )[1].split("      resume_run_id:", 1)[0]
+        self.assertIn("        default: false", declaration)
+        self.assertIn(
+            "-e CI_WPE_GPU_GBM=\"${{ github.event_name == 'workflow_dispatch' && inputs.gpu_gbm_enabled && '1' || '0' }}\"",
+            job,
+        )
+        self.assertIn("GPU_GBM_ENABLED:", job)
+        self.assertIn("GBM renderpath requires a fresh build", job)
+        for value in (
+            "invalid GPU GBM mode",
+            "GBM renderpath candidate requires a fresh isolated /out",
+            "target_gbm=ON",
+            "target_libdrm=ON",
+            "target_gbm=OFF",
+            "target_libdrm=OFF",
+            "-DUSE_GBM=\"$target_gbm\" -DUSE_LIBDRM=\"$target_libdrm\"",
+            "for feature in USE_GBM USE_LIBDRM",
+            "gpu_gbm_build_requested=${CI_WPE_GPU_GBM:-0}",
+            'if os.environ.get("CI_WPE_GPU_GBM", "0") != "1":',
+        ):
+            self.assertIn(value, self.builder)
+        self.assertIn("device_deployment=FORBIDDEN", self.builder)
+
     def test_build_shell_syntax_parses_without_docker(self):
         part = self.workflow.split(
             "      - name: Build native Alpine 3.22 ARMv7 candidate", 1
