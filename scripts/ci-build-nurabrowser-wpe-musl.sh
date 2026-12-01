@@ -19,7 +19,7 @@ case "${CI_WPE_RESUME:-0}" in 0|1) ;; *) echo 'invalid resume mode' >&2; exit 2 
 # sysroots. Dependencies are explicit; hosted Arm64 must pass native AArch32 preflight.
 apk add --no-cache \
   build-base binutils cmake ninja pkgconf python3 perl ruby bison flex gperf \
-  git curl tar xz meson linux-headers \
+  git curl tar xz meson linux-headers patch \
   glib-dev harfbuzz-dev icu-dev libjpeg-turbo-dev libepoxy-dev \
   libgcrypt-dev libsoup3-dev libtasn1-dev libxkbcommon-dev libxml2-dev libxslt-dev hyphen-dev \
   libpng-dev sqlite-dev libwebp-dev zlib-dev freetype-dev \
@@ -102,6 +102,13 @@ PY
     exit 2
   }
   python3 /work/scripts/patch_wpe_egl_bootstrap.py /out/src/wpewebkit-2.54.2
+  # Nura SL101 WebKit source patches, applied in name order after lane A.
+  for webkit_patch in /work/patches/wpewebkit-2.54.2/*.patch; do
+    test -f "$webkit_patch" || continue
+    patch -d /out/src/wpewebkit-2.54.2 -p1 --forward --batch --dry-run < "$webkit_patch"
+    patch -d /out/src/wpewebkit-2.54.2 -p1 --forward --batch < "$webkit_patch"
+    echo "WPE_SOURCE_PATCH=$(basename "$webkit_patch") $(sha256sum < "$webkit_patch" | cut -d ' ' -f1)"
+  done
 fi
 
 # Tegra2: ARMv7 hardfloat, VFPv3-D16, no NEON or hardware division.
@@ -129,7 +136,7 @@ cmake -S /out/src/wpewebkit-2.54.2 -B /out/build/webkit -G Ninja \
   -DENABLE_MEDIA_STREAM=OFF -DENABLE_MEDIA_RECORDER=OFF \
   -DENABLE_INTROSPECTION=OFF -DENABLE_DOCUMENTATION=OFF \
   -DENABLE_SPELLCHECK=OFF -DENABLE_SPEECH_SYNTHESIS=OFF \
-  -DENABLE_JOURNALD_LOG=OFF -DENABLE_JIT=OFF \
+  -DENABLE_JOURNALD_LOG=OFF -DENABLE_JIT=ON -DENABLE_DFG_JIT=OFF \
   -DUSE_ATK=OFF -DUSE_FLITE=OFF -DUSE_JPEGXL=OFF \
   -DUSE_AVIF=OFF -DUSE_LCMS=OFF -DUSE_WOFF2=OFF \
   -DUSE_LIBBACKTRACE=OFF -DUSE_SYSTEM_SYSPROF_CAPTURE=OFF -DUSE_SYSTEM_UNIFDEF=OFF
@@ -145,6 +152,18 @@ for feature in ENABLE_VIDEO USE_GSTREAMER USE_GSTREAMER_GL USE_GBM USE_LIBDRM; d
     exit 2
   }
 done
+# Only the Baseline JIT is compiled in for Tegra2 (Thumb-2, VFPv3-D16: no NEON, d16-d31 or
+# hardware division are emitted, see the -mcpu/-mfpu flags above). JSC keeps it off
+# by default on 32-bit (jitEnabledByDefault() == isAddress64Bit()); enable per process
+# with JSC_useJIT=true only for qualification.
+grep -Fx 'ENABLE_JIT:BOOL=ON' /out/build/webkit/CMakeCache.txt >/dev/null || {
+  echo 'WPE CMake did not enable the JSC JIT' >&2
+  exit 2
+}
+grep -Fx 'ENABLE_DFG_JIT:BOOL=OFF' /out/build/webkit/CMakeCache.txt >/dev/null || {
+  echo 'WPE CMake unexpectedly enabled the DFG JIT (Baseline only on Tegra2)' >&2
+  exit 2
+}
 grep -Fx 'USE_MIMALLOC:BOOL=ON' /out/build/webkit/CMakeCache.txt >/dev/null || {
   echo 'WPE CMake did not select the ARMv7 mimalloc backend' >&2
   exit 2

@@ -32,6 +32,26 @@ class WpeMuslProducerCiTests(unittest.TestCase):
             self.assertIn(flag, self.builder)
         self.assertIn('python3 /work/scripts/patch_wpe_egl_bootstrap.py', self.builder)
 
+    def test_tegra2_baseline_jit_and_source_patches(self):
+        # Baseline JIT only, built for Tegra2 (no NEON/IDIV via -mcpu/-mfpu); DFG stays off.
+        self.assertIn("-DENABLE_JIT=ON -DENABLE_DFG_JIT=OFF", self.builder)
+        self.assertNotIn("-DENABLE_JIT=OFF", self.builder)
+        self.assertIn("-mcpu=cortex-a9 -mfpu=vfpv3-d16", self.builder)
+        self.assertIn("grep -Fx 'ENABLE_JIT:BOOL=ON'", self.builder)
+        self.assertIn("grep -Fx 'ENABLE_DFG_JIT:BOOL=OFF'", self.builder)
+        # Source patches apply after lane A, each with a dry run first, and are recorded.
+        lane_a = self.builder.index("python3 /work/scripts/patch_wpe_egl_bootstrap.py")
+        loop = self.builder.index("for webkit_patch in /work/patches/wpewebkit-2.54.2/*.patch")
+        self.assertLess(lane_a, loop)
+        self.assertIn("--forward --batch --dry-run", self.builder)
+        self.assertIn("WPE_SOURCE_PATCH=", self.builder)
+        patches = sorted((ROOT / "patches/wpewebkit-2.54.2").glob("*.patch"))
+        self.assertTrue(patches)
+        for patch in patches:
+            text = patch.read_text(encoding="utf-8")
+            self.assertIn("\n--- a/Source/", text)
+            self.assertIn("\n+++ b/Source/", text)
+
     def test_build_is_bounded_and_preserves_failure_status(self):
         for part in (
             "timeout-minutes: 360",
