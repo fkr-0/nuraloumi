@@ -84,6 +84,22 @@
         const high=await seek(initial[1]-0.25,"upper"); checkWithin(initial);
         return {low,high};
     }, mode==="candidate");
+    await observe("overlapping live seek settlement",async()=>{
+        const r=windowNow();
+        if(!r) throw Error("no live range");
+        v.pause();
+        let seeked=0;
+        const listener=()=>++seeked;
+        v.addEventListener("seeked",listener);
+        try {
+            const target=r[0]+(r[1]-r[0])*0.75;
+            v.currentTime=r[0]+(r[1]-r[0])*0.25;
+            v.currentTime=target;
+            await deadline(()=>!v.seeking && seeked>0,7000,"overlap");
+            if(Math.abs(v.currentTime-target)>1) throw Error("overlap settled wrong target");
+            return {target,seeked,state:snapshot()};
+        } finally {v.removeEventListener("seeked",listener);}
+    }, mode==="candidate");
     await observe("sliding window",async()=>{
         await stage(1); await play();
         if(!initial) throw Error("no initial window");
@@ -135,8 +151,12 @@
         return snapshot();
     });
     await observe("cancel and reset",async()=>{
-        v.pause(); v.removeAttribute("src"); v.load();
-        await deadline(()=>v.readyState===0 && v.seekable.length===0,5000,"cancel");
+        v.pause();
+        const r=windowNow();
+        if(mode==="candidate" && !r) throw Error("no live range before cancel");
+        if(r) v.currentTime=r[0]+(r[1]-r[0])*0.5;
+        v.removeAttribute("src"); v.load();
+        await deadline(()=>v.readyState===0 && v.seekable.length===0 && !v.seeking,7000,"cancel");
         return snapshot();
     });
     await observe("finite MSE control",async()=>{

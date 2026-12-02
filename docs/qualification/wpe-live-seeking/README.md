@@ -1,5 +1,12 @@
 # Downstream WPE live seeking review candidate
 
+## R1–R3 revision (2026-12-02)
+
+The source-only continuation of the historical candidate below is documented
+in [R1-R3-REVISION.md](R1-R3-REVISION.md). Its patch is the current 0002.
+The older identity, measurements and reproduction record remain below as
+historical evidence, not the current patch identity. Do not enable or publish.
+
 ## Identity and disposition (2026-12-02)
 
 - OCP: NURALOUMI-NURALOUMI-LIVE-SEEKING-REPAIR-20261202-20261202-D08064
@@ -137,8 +144,9 @@ From the isolated repository root:
     docker run --rm --network none --read-only --cap-drop ALL \
       --security-opt no-new-privileges --pids-limit 128 --memory 1g \
       --tmpfs /tmp:rw,exec,size=128m -e HOME=/tmp -e GST_REGISTRY=/tmp/gst-registry.bin \
-      -v "$PWD:/repo:ro" --entrypoint python3 nuraloumi-live-seeking-test:20261202 \
-      "/repo/$D/test-candidate.py" "/repo/$P"
+      -v "$PWD:/repo:ro" -v "$STOCK_MEDIA_FILES:/stock:ro" \
+      --entrypoint python3 nuraloumi-live-seeking-test:20261202 \
+      "/repo/$D/test-candidate.py" "/repo/$P" /stock
 
     docker run --rm --network none --read-only --cap-drop ALL \
       --security-opt no-new-privileges --pids-limit 128 --memory 1g \

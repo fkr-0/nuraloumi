@@ -3,6 +3,7 @@
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -74,7 +75,22 @@ with tempfile.TemporaryDirectory() as td:
                 failures.append((name, "missing finite duration"))
             if name == "nonseekable" and "classification=live-window" in result.stdout:
                 failures.append((name, "false live window"))
-            # Live window presence/transition is an observation, not an assumed pass.
+            if name == "live-sliding":
+                windows = {tuple(map(int, x)) for x in re.findall(r"start_ns=(\d+) stop_ns=(\d+) classification=live-window", result.stdout)}
+                if len(windows) < 2 or "bus=EOS" not in result.stdout:
+                    failures.append((name, "missing sliding windows or EOS"))
+            if os.environ.get("NURA_PROBE_SEEK_CORRELATION") and name != "nonseekable":
+                accepted = re.search(r"seek seqnum=(\d+) accepted=1", result.stdout)
+                if not accepted:
+                    failures.append((name, "seek not accepted"))
+                else:
+                    seq = accepted.group(1)
+                    for sink in ("audio", "video"):
+                        for event in ("SEGMENT", "BUFFER"):
+                            if f"sink={sink} {event} seqnum={seq}" not in result.stdout:
+                                failures.append((name, f"missing correlated {sink} {event}"))
+                    if not re.search(r"seek-correlation summary seqnum=" + seq + r" async_after=[1-9]\d* matched=\d+", result.stdout):
+                        failures.append((name, "missing pipeline ASYNC_DONE observation"))
     finally:
         server.shutdown()
         server.server_close()
