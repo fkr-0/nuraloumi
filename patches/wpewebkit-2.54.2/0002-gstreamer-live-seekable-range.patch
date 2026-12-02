@@ -1,19 +1,22 @@
-Nura SL101: opt-in (WEBKIT_GST_LIVE_SEEKABLE_RANGE=1) live window for native HLS/DASH
-in playbin. Reports duration +Infinity and seekable [range_start, range_stop] from the
-demuxer seeking query (queried off the main thread, refreshed at most once per second).
-Default behaviour is unchanged when the variable is unset.
+NuraLoumi: opt-in native live seeking window; disabled by default.
+Review candidate: typed off-main queries, generation/request/URI/media fences,
+bounded physical admission, expiry, failure revocation and seek clamping.
+Not native WebKit qualified. See docs/qualification/wpe-live-seeking.
 
 --- a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.h
 +++ b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.h
-@@ -48,6 +48,7 @@
+@@ -47,7 +47,10 @@
+ #include <wtf/DataMutex.h>
  #include <wtf/Forward.h>
  #include <wtf/Lock.h>
++#include <atomic>
++#include <memory>
  #include <wtf/LoggerHelper.h>
 +#include <wtf/MonotonicTime.h>
  #include <wtf/NativePromise.h>
  #include <wtf/OptionSet.h>
  #include <wtf/RefCounted.h>
-@@ -167,7 +168,7 @@
+@@ -167,7 +170,7 @@
      MediaTime currentTime() const override;
      const PlatformTimeRanges& buffered() const override;
      MediaTime maxTimeSeekable() const override;
@@ -22,201 +25,623 @@ Default behaviour is unchanged when the variable is unset.
      bool didLoadingProgress() const final;
      unsigned long long totalBytes() const final;
      std::optional<bool> isCrossOrigin(const SecurityOrigin&) const final;
-@@ -379,6 +380,9 @@
+@@ -379,6 +382,96 @@
      bool m_didErrorOccur { false };
      mutable bool m_isEndReached { false };
      mutable std::optional<bool> m_isLiveStream;
-+    mutable std::optional<PlatformTimeRanges::Range> m_liveSeekableRange;
-+    mutable MonotonicTime m_liveSeekableRangeQueryTime;
-+    mutable bool m_isLiveSeekableRangeQueryPending { false };
++
++    // Main-thread state. Only the shared fence atomics are touched by streaming threads.
++    struct LiveSeekableQueryResult {
++        enum class Kind { Unavailable, Finite, LiveWindow };
++        Kind kind { Kind::Unavailable };
++        MediaTime duration { MediaTime::invalidTime() };
++        std::optional<PlatformTimeRanges::Range> range;
++    };
++    struct LiveSeekableQueryState {
++        struct Request {
++            uint64_t generation;
++            uint64_t serial;
++            uint64_t uriRevision;
++            uint64_t mediaRevision;
++            MonotonicTime started;
++        };
++        uint64_t generation { 0 };
++        uint64_t nextSerial { 0 };
++        uint64_t uriRevision { 0 };
++        uint64_t mediaRevision { 0 };
++        std::optional<Request> pending;
++        std::optional<MonotonicTime> lastStart;
++        std::optional<MonotonicTime> resultStart;
++        LiveSeekableQueryResult result;
++        bool sawLive { false };
++        bool knownFinite { false };
++
++        void invalidate(bool newLoad)
++        {
++            ++generation;
++            pending.reset();
++            result = { };
++            resultStart.reset();
++            if (newLoad) {
++                knownFinite = false;
++                sawLive = false;
++                lastStart.reset();
++            }
++        }
++
++        bool canStart(MonotonicTime now) const
++        {
++            return (!pending || now - pending->started >= 2_s)
++                && (!lastStart || now - *lastStart >= 1_s);
++        }
++
++        Request begin(MonotonicTime now)
++        {
++            lastStart = now;
++            pending = Request { generation, ++nextSerial, uriRevision, mediaRevision, now };
++            return *pending;
++        }
++
++        bool accepts(const Request& request, MonotonicTime now, uint64_t currentURI, uint64_t currentMedia) const
++        {
++            return pending && request.generation == generation && request.serial == pending->serial
++                && request.uriRevision == uriRevision && request.uriRevision == currentURI
++                && request.mediaRevision == mediaRevision && request.mediaRevision == currentMedia
++                && now - request.started < 2_s;
++        }
++
++        void publish(const Request& request, LiveSeekableQueryResult answer)
++        {
++            pending.reset();
++            resultStart = request.started;
++            result = answer;
++            if (answer.kind == LiveSeekableQueryResult::Kind::LiveWindow) {
++                sawLive = true;
++                knownFinite = false;
++            } else if (answer.kind == LiveSeekableQueryResult::Kind::Finite)
++                knownFinite = true;
++        }
++
++        LiveSeekableQueryResult fresh(MonotonicTime now) const
++        {
++            if (!resultStart || now - *resultStart >= 2_s)
++                return { };
++            return result;
++        }
++    };
++    struct LiveSeekableFence {
++        std::atomic<uint64_t> uriRevision { 0 };
++        std::atomic<uint64_t> mediaRevision { 0 };
++        std::atomic<unsigned> outstanding { 0 };
++    };
++    mutable LiveSeekableQueryState m_liveSeekableState;
++    std::shared_ptr<LiveSeekableFence> m_liveSeekableFence;
++    gulong m_liveSeekableURIHandler { 0 };
++    gulong m_liveSeekableBusHandler { 0 };
++    bool m_liveSeekableQueryAllowed { false };
  
      bool isSeamlessSeekingEnabled() const;
      bool m_isSegmentSeekAllowed { true };
-@@ -509,6 +513,11 @@
+@@ -508,6 +601,15 @@
+     void fillTimerFired();
      void setPlaybackFlags(bool isMediaStream);
      void recalculateDurationIfNeeded() const; // It's called from other const methods.
- 
-+    // Opt-in (WEBKIT_GST_LIVE_SEEKABLE_RANGE=1) seekable window of adaptive (HLS/DASH) live streams.
++    bool liveSeekableMode() const;
++    bool liveSeekableQueryEligible() const;
++    void synchronizeLiveSeekableFence() const;
++    void invalidateLiveSeekableRange(bool newLoad) const;
++    LiveSeekableQueryResult liveSeekableResult() const;
 +    std::optional<PlatformTimeRanges::Range> liveSeekableRange() const;
 +    void scheduleLiveSeekableRangeQuery() const;
-+    void didQueryLiveSeekableRange(std::optional<PlatformTimeRanges::Range>);
-+
++    void didQueryLiveSeekableRange(LiveSeekableQueryState::Request, LiveSeekableQueryResult);
++    static LiveSeekableQueryResult queryLiveSeekableRange(GstElement*);
+ 
      ImageOrientation getVideoOrientation(const GstTagList*);
  
-     GstElement* createVideoSink();
 --- a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
 +++ b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
-@@ -404,6 +404,7 @@
-     m_isEndReached = false;
-     m_isCachedPositionValid = false;
-     m_cachedDuration = MediaTime::invalidTime();
-+    m_liveSeekableRange = std::nullopt;
-     m_isSeeking = false;
-     m_isSeekPending = false;
-     m_seekTarget = { };
-@@ -706,7 +707,7 @@
+@@ -81,7 +81,9 @@
+ #include "AudioSourceProviderGStreamer.h"
+ #endif
+ 
++#include <algorithm>
+ #include <cstring>
++#include <string>
+ #include <glib.h>
+ #include <gst/audio/streamvolume.h>
+ #include <gst/gst.h>
+@@ -219,6 +221,8 @@
+ {
+     GST_DEBUG_OBJECT(pipeline(), "Disposing player");
+     m_isPlayerShuttingDown.store(true);
++    m_liveSeekableQueryAllowed = false;
++    invalidateLiveSeekableRange(true);
+ 
+ #if ENABLE(MEDIA_TELEMETRY)
+     MediaTelemetryReport::singleton().reportPlaybackState(MediaTelemetryReport::AVPipelineState::Stop);
+@@ -273,6 +277,10 @@
+         gst_element_set_state(m_pipeline.get(), GST_STATE_NULL);
+ 
+         GRefPtr bus = adoptGRef(gst_pipeline_get_bus(GST_PIPELINE(m_pipeline.get())));
++        if (m_liveSeekableURIHandler)
++            g_signal_handler_disconnect(m_pipeline.get(), std::exchange(m_liveSeekableURIHandler, 0));
++        if (m_liveSeekableBusHandler)
++            g_signal_handler_disconnect(bus.get(), std::exchange(m_liveSeekableBusHandler, 0));
+         gst_bus_disable_sync_message_emission(bus.get());
+         disconnectSimpleBusMessageCallback(m_pipeline.get());
+         g_signal_handlers_disconnect_matched(m_pipeline.get(), G_SIGNAL_MATCH_DATA, 0, 0, nullptr, nullptr, this);
+@@ -351,6 +359,8 @@
+ 
+ void MediaPlayerPrivateGStreamer::load(const String& urlString)
+ {
++    m_liveSeekableQueryAllowed = false;
++    invalidateLiveSeekableRange(true);
+     URL url { urlString };
+     if (url.protocolIsAbout()) {
+         loadingFailed(MediaPlayer::NetworkState::FormatError, MediaPlayer::ReadyState::HaveNothing, true);
+@@ -441,6 +451,8 @@
+ 
+ void MediaPlayerPrivateGStreamer::cancelLoad()
+ {
++    m_liveSeekableQueryAllowed = false;
++    invalidateLiveSeekableRange(true);
+     GST_DEBUG_OBJECT(pipeline(), "cancelLoad() requested");
+     if (m_networkState < MediaPlayer::NetworkState::Loading || m_networkState == MediaPlayer::NetworkState::Loaded)
+         return;
+@@ -608,6 +620,25 @@
+         endTime = target.time <= MediaTime::zeroTime() ? duration() : target.time;
+     }
+ 
++    if (liveSeekableMode()) {
++        auto liveRange = liveSeekableRange();
++        if (liveRange) {
++            if (!target.time.isValid() || !target.time.isFinite() || target.time < MediaTime::zeroTime())
++                return false;
++            auto boundedTarget = std::clamp(target.time, liveRange->start, liveRange->end);
++            if (rate < 0) {
++                if (boundedTarget <= liveRange->start)
++                    return false;
++                startTime = liveRange->start;
++                endTime = boundedTarget;
++            } else
++                startTime = boundedTarget;
++            if (m_isSeeking)
++                m_seekTarget.time = boundedTarget;
++        } else if (m_liveSeekableState.sawLive && !m_liveSeekableState.knownFinite && !m_isEndReached)
++            return false;
++    }
++
+     if (!rate)
+         rate = 1.0;
+ 
+@@ -700,13 +731,20 @@
+ 
+     GST_INFO_OBJECT(pipeline(), "[Seek] seek attempt to %s", toString(inTarget.time).utf8().data());
+ 
++    auto liveRange = liveSeekableRange();
++    bool liveMode = liveSeekableMode();
++    if (liveMode && (liveRange || m_liveSeekableState.sawLive || m_isLiveStream.value_or(false))
++        && (!inTarget.time.isValid() || !inTarget.time.isFinite() || inTarget.time < MediaTime::zeroTime()))
++        return MediaTimePromise::createAndReject(PlatformMediaError::InvalidState);
++
+     // Avoid useless seeking.
+-    if (inTarget.time == currentTime()) {
++    if (inTarget.time == currentTime() && (!liveRange || (inTarget.time >= liveRange->start && inTarget.time <= liveRange->end))) {
+         GST_DEBUG_OBJECT(pipeline(), "[Seek] Already at requested position. Aborting.");
          return MediaTimePromise::createAndResolve(inTarget.time);
      }
  
 -    if (m_isLiveStream.value_or(false)) {
-+    if (m_isLiveStream.value_or(false) && !liveSeekableRange()) {
++    if ((m_isLiveStream.value_or(false) || (liveMode && m_liveSeekableState.sawLive))
++        && !liveRange && !(liveMode && m_liveSeekableState.knownFinite)) {
          // A live stream can't move its playback position, but per the seek algorithm the seek still
          // completes at the current position.
          GST_DEBUG_OBJECT(pipeline(), "[Seek] Live stream seek unhandled");
-@@ -840,8 +841,11 @@
-         return m_cachedDuration;
+@@ -720,7 +758,8 @@
+     }
  
-     MediaTime duration = platformDuration();
--    if (duration.isInvalid())
-+    if (duration.isInvalid()) {
-+        if (liveSeekableRange())
+     auto target = inTarget;
+-    target.time = std::min(inTarget.time, maxTimeSeekable());
++    target.time = liveRange ? std::clamp(inTarget.time, liveRange->start, liveRange->end)
++                            : std::min(inTarget.time, maxTimeSeekable());
+     GST_INFO_OBJECT(pipeline(), "[Seek] seeking to %s", toString(target.time).utf8().data());
+ #if ENABLE(MEDIA_TELEMETRY)
+     MediaTelemetryReport::singleton().reportPlaybackState(MediaTelemetryReport::AVPipelineState::SeekStart, makeString(toString(playbackPosition()), "->"_s, toString(target.time)));
+@@ -835,6 +874,14 @@
+     if (isMediaStreamPlayer())
+         return MediaTime::positiveInfiniteTime();
+ 
++    if (liveSeekableMode()) {
++        synchronizeLiveSeekableFence();
++        if (m_liveSeekableState.sawLive && !m_liveSeekableState.knownFinite && !m_isEndReached) {
++            scheduleLiveSeekableRangeQuery();
 +            return MediaTime::positiveInfiniteTime();
-         return m_isLiveStream.value_or(true) ? MediaTime::positiveInfiniteTime() : MediaTime::zeroTime();
++        }
 +    }
- 
-     m_cachedDuration = duration;
- 
-@@ -1001,6 +1005,9 @@
++
+     GST_TRACE_OBJECT(pipeline(), "Cached duration: %s", m_cachedDuration.toString().utf8().data());
+     if (m_cachedDuration.isValid())
+         return m_cachedDuration;
+@@ -1001,6 +1048,28 @@
      if (m_didErrorOccur)
          return MediaTime::zeroTime();
  
-+    if (auto range = liveSeekableRange())
-+        return range->end;
++    if (liveSeekableMode()) {
++        if (m_isEndReached && m_isLiveStream.value_or(false)) {
++            return m_cachedDuration.isValid() && m_cachedDuration.isFinite() && m_cachedDuration >= MediaTime::zeroTime() ? m_cachedDuration : MediaTime::zeroTime();
++        }
++        auto result = liveSeekableResult();
++        if (result.kind == LiveSeekableQueryResult::Kind::LiveWindow)
++            return result.range->end;
++        if (result.kind == LiveSeekableQueryResult::Kind::Finite)
++            return result.duration;
++        // Never substitute an infinite or synthesized duration for an
++        // unavailable/expired DVR interval.
++        if (m_liveSeekableState.sawLive || m_isLiveStream.value_or(false)) {
++            if (m_liveSeekableState.knownFinite && m_cachedDuration.isValid() && m_cachedDuration.isFinite())
++                return m_cachedDuration;
++            return MediaTime::zeroTime();
++        }
++        // No new synchronous duration query. Use the existing finite duration
++        // cache or wait for the typed asynchronous result.
++        if (!m_cachedDuration.isValid() || !m_cachedDuration.isFinite() || m_cachedDuration < MediaTime::zeroTime())
++            return MediaTime::zeroTime();
++    }
 +
      bool isLiveStream = m_isLiveStream.value_or(false);
      GST_TRACE_OBJECT(pipeline(), "isLiveStream: %s (has value %s)", boolForPrinting(isLiveStream), boolForPrinting(m_isLiveStream.has_value()));
      if (isLiveStream)
-@@ -1019,6 +1026,111 @@
-     return duration;
- }
+@@ -1017,6 +1086,185 @@
+         return MediaTime::zeroTime();
  
+     return duration;
++}
++
 +MediaTime MediaPlayerPrivateGStreamer::minTimeSeekable() const
 +{
 +    if (auto range = liveSeekableRange())
 +        return range->start;
-+
 +    return MediaTime::zeroTime();
 +}
 +
-+static bool isLiveSeekableRangeEnabled()
++bool MediaPlayerPrivateGStreamer::liveSeekableMode() const
 +{
-+    static bool isEnabled = false;
-+    static std::once_flag onceFlag;
-+    std::call_once(onceFlag, [] {
-+        isEnabled = CStringView::unsafeFromUTF8(g_getenv("WEBKIT_GST_LIVE_SEEKABLE_RANGE")) == "1"_s;
-+    });
-+    return isEnabled;
++    return m_liveSeekableFence && !isMediaSource() && !isMediaStreamPlayer();
 +}
 +
-+// Runs on a GStreamer thread. Adaptive demuxers (hlsdemux, dashdemux) answer the duration query of a
-+// live presentation with an unknown duration and the seeking query with the current DVR window.
-+static std::optional<PlatformTimeRanges::Range> queryLiveSeekableRange(GstElement* pipeline)
++bool MediaPlayerPrivateGStreamer::liveSeekableQueryEligible() const
 +{
-+    int64_t duration = 0;
-+    if (gst_element_query_duration(pipeline, GST_FORMAT_TIME, &duration) && GST_CLOCK_TIME_IS_VALID(duration))
-+        return std::nullopt;
++    return liveSeekableMode() && m_liveSeekableQueryAllowed && m_pipeline && !m_didErrorOccur
++        && !m_isEndReached && !isPlayerShuttingDown() && !m_isDelayingLoad && !isSuspended()
++        && m_readyState >= MediaPlayer::ReadyState::HaveMetadata
++        && GST_STATE(m_pipeline.get()) >= GST_STATE_PAUSED;
++}
 +
-+    GRefPtr<GstQuery> query = adoptGRef(gst_query_new_seeking(GST_FORMAT_TIME));
-+    if (!gst_element_query(pipeline, query.get()))
-+        return std::nullopt;
++void MediaPlayerPrivateGStreamer::invalidateLiveSeekableRange(bool newLoad) const
++{
++    if (!m_liveSeekableFence)
++        return;
++    auto uri = m_liveSeekableFence->uriRevision.load();
++    auto media = m_liveSeekableFence->mediaRevision.load();
++    newLoad |= uri != m_liveSeekableState.uriRevision;
++    if (newLoad && m_liveSeekableState.sawLive)
++        m_cachedDuration = MediaTime::invalidTime();
++    m_liveSeekableState.invalidate(newLoad);
++    m_liveSeekableState.uriRevision = uri;
++    m_liveSeekableState.mediaRevision = media;
++}
 +
-+    gboolean isSeekable = FALSE;
-+    gint64 start = -1;
-+    gint64 stop = -1;
-+    gst_query_parse_seeking(query.get(), nullptr, &isSeekable, &start, &stop);
-+    GST_DEBUG_OBJECT(pipeline, "Seeking query: seekable %s, range [%" GST_TIME_FORMAT ", %" GST_TIME_FORMAT "]", boolForPrinting(isSeekable), GST_TIME_ARGS(start), GST_TIME_ARGS(stop));
-+    if (!isSeekable || start < 0 || stop <= start)
-+        return std::nullopt;
++void MediaPlayerPrivateGStreamer::synchronizeLiveSeekableFence() const
++{
++    if (!m_liveSeekableFence)
++        return;
++    auto uri = m_liveSeekableFence->uriRevision.load();
++    auto media = m_liveSeekableFence->mediaRevision.load();
++    bool newLoad = uri != m_liveSeekableState.uriRevision;
++    if (!newLoad && media == m_liveSeekableState.mediaRevision)
++        return;
++    if (newLoad && m_liveSeekableState.sawLive)
++        m_cachedDuration = MediaTime::invalidTime();
++    m_liveSeekableState.invalidate(newLoad);
++    // Acknowledge only the revisions actually examined, not later events.
++    m_liveSeekableState.uriRevision = uri;
++    m_liveSeekableState.mediaRevision = media;
++}
 +
-+    return PlatformTimeRanges::Range { MediaTime(start, GST_SECOND), MediaTime(stop, GST_SECOND) };
++MediaPlayerPrivateGStreamer::LiveSeekableQueryResult MediaPlayerPrivateGStreamer::queryLiveSeekableRange(GstElement* pipeline)
++{
++    using Kind = LiveSeekableQueryResult::Kind;
++    GRefPtr<GstQuery> durationQuery = adoptGRef(gst_query_new_duration(GST_FORMAT_TIME));
++    if (gst_element_query(pipeline, durationQuery.get())) {
++        GstFormat format = GST_FORMAT_UNDEFINED;
++        gint64 duration = -1;
++        gst_query_parse_duration(durationQuery.get(), &format, &duration);
++        if (format != GST_FORMAT_TIME || duration < -1)
++            return { };
++        if (duration >= 0)
++            return { Kind::Finite, MediaTime(duration, GST_SECOND), std::nullopt };
++    }
++
++    GRefPtr<GstQuery> seekingQuery = adoptGRef(gst_query_new_seeking(GST_FORMAT_TIME));
++    if (!gst_element_query(pipeline, seekingQuery.get()))
++        return { };
++    GstFormat format = GST_FORMAT_UNDEFINED;
++    gboolean seekable = FALSE;
++    gint64 start = -1, stop = -1;
++    gst_query_parse_seeking(seekingQuery.get(), &format, &seekable, &start, &stop);
++    if (format != GST_FORMAT_TIME || !seekable || start < 0 || stop <= start)
++        return { };
++    return { Kind::LiveWindow, MediaTime::invalidTime(),
++        PlatformTimeRanges::Range { MediaTime(start, GST_SECOND), MediaTime(stop, GST_SECOND) } };
++}
++
++MediaPlayerPrivateGStreamer::LiveSeekableQueryResult MediaPlayerPrivateGStreamer::liveSeekableResult() const
++{
++    if (!liveSeekableQueryEligible())
++        return { };
++    synchronizeLiveSeekableFence();
++    scheduleLiveSeekableRangeQuery();
++    // A streaming-thread boundary may have happened since synchronization.
++    if (m_liveSeekableState.uriRevision != m_liveSeekableFence->uriRevision.load()
++        || m_liveSeekableState.mediaRevision != m_liveSeekableFence->mediaRevision.load())
++        return { };
++    return m_liveSeekableState.fresh(MonotonicTime::now());
 +}
 +
 +std::optional<PlatformTimeRanges::Range> MediaPlayerPrivateGStreamer::liveSeekableRange() const
 +{
-+    if (!isLiveSeekableRangeEnabled() || !m_pipeline || m_didErrorOccur || isMediaSource() || isMediaStreamPlayer())
-+        return std::nullopt;
-+
-+    // A finite duration means VOD, or a live presentation that has ended.
-+    if (platformDuration().isValid()) {
-+        m_liveSeekableRange = std::nullopt;
-+        return std::nullopt;
-+    }
-+
-+    scheduleLiveSeekableRangeQuery();
-+    return m_liveSeekableRange;
++    return liveSeekableResult().range;
 +}
++
++static std::atomic<unsigned> liveSeekableOutstandingQueries { 0 };
 +
 +void MediaPlayerPrivateGStreamer::scheduleLiveSeekableRangeQuery() const
 +{
-+    // The seeking query takes the adaptivedemux manifest lock, which is held while playlists are
-+    // downloaded, and those downloads can depend on the main thread (webkitwebsrc). Never block the
-+    // main thread on it; refresh the sliding window at most once per second from a GStreamer thread.
-+    // Queries fail on a pipeline that hasn't prerolled yet, don't let such an attempt delay the first answer.
-+    if (!m_pipeline || GST_STATE(m_pipeline.get()) < GST_STATE_PAUSED)
++    if (!liveSeekableQueryEligible())
 +        return;
-+
++    synchronizeLiveSeekableFence();
 +    auto now = MonotonicTime::now();
-+    if (m_isLiveSeekableRangeQueryPending || now - m_liveSeekableRangeQueryTime < 1_s)
++    if (!m_liveSeekableState.canStart(now))
 +        return;
 +
-+    m_isLiveSeekableRangeQueryPending = true;
-+    m_liveSeekableRangeQueryTime = now;
-+    using WeakPlayer = ThreadSafeWeakPtr<MediaPlayerPrivateGStreamer>;
-+    gst_element_call_async(m_pipeline.get(), +[](GstElement* pipeline, gpointer userData) {
-+        auto range = queryLiveSeekableRange(pipeline);
-+        RunLoop::mainSingleton().dispatch([weakThis = *static_cast<WeakPlayer*>(userData), range] {
++    // At most two real calls per player (including retired/hung generations),
++    // and eight globally (including calls outliving a destroyed player).
++    // Only the main thread admits; GStreamer releases on destruction.
++    if (m_liveSeekableFence->outstanding.load() >= 2 || liveSeekableOutstandingQueries.load() >= 8)
++        return;
++    ++m_liveSeekableFence->outstanding;
++    ++liveSeekableOutstandingQueries;
++    struct RequestData {
++        ThreadSafeWeakPtr<MediaPlayerPrivateGStreamer> player;
++        GRefPtr<GstElement> pipeline;
++        std::shared_ptr<LiveSeekableFence> fence;
++        LiveSeekableQueryState::Request identity;
++        std::string uri;
++        ~RequestData()
++        {
++            --fence->outstanding;
++            --liveSeekableOutstandingQueries;
++        }
++    };
++    auto* data = new RequestData { ThreadSafeWeakPtr { *this }, m_pipeline, m_liveSeekableFence,
++        m_liveSeekableState.begin(now), std::string(m_url.string().utf8().data()) };
++
++    // gst_element_call_async retains the call's element; RequestData also
++    // explicitly retains the exact pipeline until the destroy notify runs.
++    gst_element_call_async(data->pipeline.get(), +[](GstElement* pipeline, gpointer userData) {
++        auto& request = *static_cast<RequestData*>(userData);
++        auto matches = [&] {
++            // Current URI may lag a same-playbin load until preroll. Do this
++            // property read off main and require it before AND after querying.
++            GUniqueOutPtr<gchar> currentURI;
++            g_object_get(pipeline, "current-uri", &currentURI.outPtr(), nullptr);
++            return currentURI.get() && !std::strcmp(currentURI.get(), request.uri.data())
++                && request.identity.uriRevision == request.fence->uriRevision.load()
++                && request.identity.mediaRevision == request.fence->mediaRevision.load();
++        };
++        LiveSeekableQueryResult answer;
++        if (matches()) {
++            answer = queryLiveSeekableRange(pipeline);
++            if (!matches())
++                answer = { };
++        }
++        RunLoop::mainSingleton().dispatch([weakThis = request.player, identity = request.identity, answer] {
 +            if (RefPtr player = weakThis.get())
-+                player->didQueryLiveSeekableRange(range);
++                player->didQueryLiveSeekableRange(identity, answer);
 +        });
-+    }, new WeakPlayer { *this }, +[](gpointer userData) {
-+        delete static_cast<WeakPlayer*>(userData);
++    }, data, +[](gpointer userData) {
++        delete static_cast<RequestData*>(userData);
 +    });
 +}
 +
-+void MediaPlayerPrivateGStreamer::didQueryLiveSeekableRange(std::optional<PlatformTimeRanges::Range> range)
++void MediaPlayerPrivateGStreamer::didQueryLiveSeekableRange(LiveSeekableQueryState::Request identity, LiveSeekableQueryResult answer)
 +{
-+    m_isLiveSeekableRangeQueryPending = false;
-+
-+    // Keep the last known window if the query failed transiently, liveSeekableRange() drops it
-+    // as soon as the pipeline reports a finite duration.
-+    if (!range)
++    // Do NOT synchronize or clear pending on a rejected completion: a new
++    // generation or timeout may already have admitted a different request.
++    if (!liveSeekableQueryEligible() || !m_liveSeekableState.accepts(identity, MonotonicTime::now(),
++            m_liveSeekableFence->uriRevision.load(), m_liveSeekableFence->mediaRevision.load()))
 +        return;
 +
-+    bool wasLive = m_liveSeekableRange.has_value();
-+    m_liveSeekableRange = range;
-+    GST_DEBUG_OBJECT(pipeline(), "Live seekable range: [%s, %s]", range->start.toString().utf8().data(), range->end.toString().utf8().data());
-+    if (wasLive)
-+        return;
-+
-+    // Drop the duration recalculateDurationIfNeeded() may have cached before the first answer.
-+    GST_INFO_OBJECT(pipeline(), "Adaptive live stream detected, reporting an infinite duration");
-+    m_cachedDuration = MediaTime::invalidTime();
-+    if (RefPtr player = m_player.get())
-+        player->durationChanged();
-+}
-+
++    using Kind = LiveSeekableQueryResult::Kind;
++    bool wasLive = m_liveSeekableState.sawLive && !m_liveSeekableState.knownFinite;
++    m_liveSeekableState.publish(identity, answer);
++    if (answer.kind == Kind::LiveWindow && !wasLive) {
++        m_cachedDuration = MediaTime::invalidTime();
++        if (RefPtr player = m_player.get())
++            player->durationChanged();
++    } else if (answer.kind == Kind::Finite && wasLive) {
++        m_cachedDuration = answer.duration;
++        if (RefPtr player = m_player.get())
++            player->durationChanged();
++    }
+ }
+ 
  MediaTime MediaPlayerPrivateGStreamer::maxTimeLoaded() const
+@@ -1134,6 +1382,17 @@
+ 
+ void MediaPlayerPrivateGStreamer::durationChanged()
  {
-     if (m_didErrorOccur)
-@@ -1752,6 +1864,10 @@
++    if (liveSeekableMode()) {
++        synchronizeLiveSeekableFence();
++        invalidateLiveSeekableRange(false);
++        if (m_liveSeekableState.sawLive && !m_liveSeekableState.knownFinite) {
++            // A manifest refresh may be a live-to-finite transition. Let the
++            // typed off-main answer decide; never re-query in its callback.
++            m_cachedDuration = MediaTime::invalidTime();
++            scheduleLiveSeekableRangeQuery();
++            return;
++        }
++    }
+     MediaTime previousDuration = duration();
+     m_cachedDuration = MediaTime::invalidTime();
+ 
+@@ -1207,7 +1466,13 @@
+     GST_DEBUG_OBJECT(pipeline(), "Changing state from %s to %s with %s pending", gst_state_get_name(currentState),
+         gst_state_get_name(newState), gst_state_get_name(pending));
+ 
++    if (newState < GST_STATE_PAUSED) {
++        m_liveSeekableQueryAllowed = false;
++        invalidateLiveSeekableRange(true);
++    }
+     change = gst_element_set_state(m_pipeline.get(), newState);
++    if (newState >= GST_STATE_PAUSED && change != GST_STATE_CHANGE_FAILURE)
++        m_liveSeekableQueryAllowed = true;
+     GST_DEBUG_OBJECT(pipeline(), "Changing state returned %s", gst_state_change_return_get_name(change));
+ 
+     GstState pausedOrPlaying = newState == GST_STATE_PLAYING ? GST_STATE_PAUSED : GST_STATE_PLAYING;
+@@ -1239,6 +1504,8 @@
+ 
+ void MediaPlayerPrivateGStreamer::setPlaybinURL(const URL& url)
+ {
++    m_liveSeekableQueryAllowed = false;
++    invalidateLiveSeekableRange(true);
+     // Clean out everything after file:// url path.
+     String cleanURLString(url.string());
+     if (url.protocolIsFile())
+@@ -1618,6 +1885,8 @@
+ 
+     RefPtr player = m_player.get();
+ 
++    m_liveSeekableQueryAllowed = false;
++    invalidateLiveSeekableRange(true);
+     m_didErrorOccur = true;
+     if (forceNotifications || m_networkState != networkError) {
+         m_networkState = networkError;
+@@ -1752,6 +2021,8 @@
  
      setCachedPosition(playbackPosition);
      invalidateCachedPositionOnNextIteration();
-+
-+    // Keep the sliding live window fresh while playing, even if the page doesn't poll it.
-+    if (m_liveSeekableRange)
++    if (liveSeekableMode() && m_liveSeekableState.sawLive && !m_liveSeekableState.knownFinite)
 +        scheduleLiveSeekableRangeQuery();
      return playbackPosition;
  }
  
-@@ -3310,6 +3426,10 @@
+@@ -2239,6 +2510,8 @@
+         if (attemptNextLocation)
+             issueError = !loadNextLocation();
+         if (issueError) {
++            m_liveSeekableQueryAllowed = false;
++            invalidateLiveSeekableRange(true);
+             m_didErrorOccur = true;
+             if (m_networkState != error) {
+                 m_networkState = error;
+@@ -2336,6 +2609,8 @@
+         if (!messageSourceIsPlaybin || m_isDelayingLoad)
+             break;
+ 
++        if (newState < GST_STATE_PAUSED)
++            invalidateLiveSeekableRange(true);
+         GST_DEBUG_OBJECT(pipeline(), "Changed state from %s to %s", gst_state_get_name(currentState), gst_state_get_name(newState));
+ 
+         if (!m_isLegacyPlaybin && currentState == GST_STATE_PAUSED && newState == GST_STATE_PLAYING)
+@@ -3181,6 +3456,10 @@
+             if (!m_isSeeking) {
+                 invalidateCachedPosition();
+                 GST_DEBUG_OBJECT(pipeline(), "[Seek] seeking to %s failed", toString(m_seekTarget.time).utf8().data());
++                if (liveSeekableMode() && m_liveSeekableState.sawLive) {
++                    if (auto seekPromise = std::exchange(m_seekPromise, std::nullopt))
++                        seekPromise->reject(PlatformMediaError::InvalidState);
++                }
+             }
+         } else if (m_isSeeking && !(state == GST_STATE_PLAYING && pending == GST_STATE_PAUSED))
+             finishSeek();
+@@ -3258,6 +3537,7 @@
+         URL playbinURL { String(byteCast<char8_t>(unsafeSpan(playbinURLStr.get()))) };
+ 
+         if (playbinURL == newURL) {
++            invalidateLiveSeekableRange(true);
+             GST_DEBUG_OBJECT(pipeline(), "Playbin already handled redirection.");
+ 
+             m_url = playbinURL;
+@@ -3310,6 +3590,14 @@
      // If an "infinite" stream ends for some reason, then the duration would change from positive Infinity to the time
      // of the last frame or sample in the stream, and the durationchange event would be fired.
  
-+    // An adaptive live stream keeps its infinite duration until it actually ends.
-+    if (m_liveSeekableRange && !m_isEndReached)
-+        return;
++    if (liveSeekableMode()) {
++        synchronizeLiveSeekableFence();
++        if (m_liveSeekableState.sawLive && !m_liveSeekableState.knownFinite && !m_isEndReached) {
++            scheduleLiveSeekableRangeQuery();
++            return;
++        }
++    }
 +
      MediaTime now = currentTime();
      MediaTime currentDuration = duration();
  
+@@ -3346,6 +3634,8 @@
+ 
+     invalidateCachedPosition();
+     GST_INFO_OBJECT(pipeline(), "Playback ended");
++    m_liveSeekableQueryAllowed = false;
++    invalidateLiveSeekableRange(true);
+     m_isEndReached = true;
+     recalculateDurationIfNeeded();
+ 
+@@ -3620,6 +3910,36 @@
+     // Let also other listeners subscribe to (application) messages in this bus.
+     GRefPtr bus = adoptGRef(gst_pipeline_get_bus(GST_PIPELINE(m_pipeline.get())));
+     gst_bus_enable_sync_message_emission(bus.get());
++    if (CStringView::unsafeFromUTF8(g_getenv("WEBKIT_GST_LIVE_SEEKABLE_RANGE")) == "1"_s && !isMediaSource() && !isMediaStream) {
++        if (!m_liveSeekableFence)
++            m_liveSeekableFence = std::make_shared<LiveSeekableFence>();
++        using Fence = std::shared_ptr<LiveSeekableFence>;
++        // notify::current-uri also covers redirects handled internally by playbin.
++        m_liveSeekableURIHandler = g_signal_connect_data(m_pipeline.get(), "notify::current-uri", G_CALLBACK(+[](GObject*, GParamSpec*, gpointer data) {
++            ++(*static_cast<Fence*>(data))->uriRevision;
++        }), new Fence(m_liveSeekableFence), +[](gpointer data, GClosure*) {
++            delete static_cast<Fence*>(data);
++        }, GConnectFlags(0));
++        struct BusFence {
++            Fence fence;
++            GstElement* pipeline; // identity only; the message owns its source.
++        };
++        m_liveSeekableBusHandler = g_signal_connect_data(bus.get(), "sync-message", G_CALLBACK(+[](GstBus*, GstMessage* message, gpointer data) {
++            auto& context = *static_cast<BusFence*>(data);
++            bool fromPipeline = GST_MESSAGE_SRC(message) == GST_OBJECT(context.pipeline);
++            if (GST_MESSAGE_TYPE(message) == GST_MESSAGE_ERROR
++                || (fromPipeline && (GST_MESSAGE_TYPE(message) == GST_MESSAGE_DURATION_CHANGED || GST_MESSAGE_TYPE(message) == GST_MESSAGE_EOS)))
++                ++context.fence->mediaRevision;
++            else if (fromPipeline && GST_MESSAGE_TYPE(message) == GST_MESSAGE_STATE_CHANGED) {
++                GstState newState;
++                gst_message_parse_state_changed(message, nullptr, &newState, nullptr);
++                if (newState < GST_STATE_PAUSED)
++                    ++context.fence->mediaRevision;
++            }
++        }), new BusFence { m_liveSeekableFence, m_pipeline.get() }, +[](gpointer data, GClosure*) {
++            delete static_cast<BusFence*>(data);
++        }, GConnectFlags(0));
++    }
+     connectSimpleBusMessageCallback(m_pipeline.get(), [weakThis = ThreadSafeWeakPtr { *this }](GstMessage* message) {
+         RefPtr player = weakThis.get();
+         if (!player)
+@@ -4267,6 +4587,10 @@
+             m_positionToResume = playbackPosition();
+         GST_DEBUG_OBJECT(pipeline(), "Media element is muted and not visible in viewport, setting pipeline state to %s. Will resume afterwards to %s state.", gst_state_get_name(targetState),
+             gst_state_get_name(m_stateToResume));
++        if (targetState < GST_STATE_PAUSED) {
++            m_liveSeekableQueryAllowed = false;
++            invalidateLiveSeekableRange(true);
++        }
+         gst_element_set_state(m_pipeline.get(), targetState);
+         gst_element_get_state(m_pipeline.get(), &currentState, &pendingState, 0);
+         GST_DEBUG_OBJECT(pipeline(), "Pipeline is now in %s state with %s pending", gst_state_get_name(currentState), gst_state_get_name(pendingState));
