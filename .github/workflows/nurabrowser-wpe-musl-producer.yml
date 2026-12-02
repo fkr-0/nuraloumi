@@ -8,6 +8,23 @@ on:
         required: false
         type: boolean
         default: false
+      media_enabled:
+        description: 'Require GPU-backed media build (ENABLE_VIDEO/GSTREAMER/GSTREAMER_GL=ON)'
+        required: true
+        type: boolean
+        default: true
+      depth_patch:
+        description: 'Apply Tegra20 depth-only FBO fallback (false is diagnostic)'
+        type: boolean
+        default: true
+      live_patch:
+        description: 'Compile optional GStreamer live seekable range support'
+        type: boolean
+        default: false
+      baseline_jit:
+        description: 'Compile ARMv7 Baseline JIT; runtime remains opt-in'
+        type: boolean
+        default: false
       resume_run_id:
         description: 'Exact failed WPE producer run ID containing an unqualified build checkpoint'
         required: false
@@ -21,6 +38,8 @@ on:
       - .github/workflows/nurabrowser-wpe-musl-producer.yml
       - scripts/ci-fetch-nurabrowser-wpe-source.sh
       - scripts/ci-build-nurabrowser-wpe-musl.sh
+      - scripts/wpe-source-profile.sh
+      - patches/wpewebkit-2.54.2/**
       - scripts/ci-wpe-checkpoint.sh
       - components/nura-browser-engine/**
       - scripts/verify_nurabrowser_runtime.py
@@ -72,6 +91,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Reject non-media candidate dispatch
+        if: ${{ github.event_name == 'workflow_dispatch' && !inputs.media_enabled }}
+        shell: bash
+        run: |
+          echo 'GPU media producer requires media_enabled=true' >&2
+          exit 2
       - name: Ensure fast host-side checkpoint compressor is available
         shell: bash
         run: |
@@ -156,6 +181,10 @@ jobs:
           timeout --signal=TERM --kill-after=120s 270m \
             docker run --rm --cidfile "$cidfile" --platform linux/arm/v7 \
               -e CI_SOURCE_SHA="$GITHUB_SHA" \
+              -e CI_WPE_MEDIA=1 \
+              -e CI_WPE_DEPTH_PATCH="${{ (github.event_name != 'workflow_dispatch' || inputs.depth_patch) && '1' || '0' }}" \
+              -e CI_WPE_LIVE_PATCH="${{ github.event_name == 'workflow_dispatch' && inputs.live_patch && '1' || '0' }}" \
+              -e CI_WPE_BASELINE_JIT="${{ github.event_name == 'workflow_dispatch' && inputs.baseline_jit && '1' || '0' }}" \
               -e CI_WPE_RESUME="${{ inputs.resume_run_id != '' && '1' || '0' }}" \
               -v "$PWD:/work:ro" \
               -v "$PWD/target/wpe-producer-candidate:/out" \
@@ -230,5 +259,6 @@ jobs:
             target/wpe-producer-candidate/SHA256SUMS.txt
             target/wpe-producer-candidate/STAGED-SHA256SUMS.txt
             target/wpe-producer-candidate/ALPINE-PACKAGES.txt
+            target/wpe-producer-candidate/SOURCE-PROFILE.txt
           if-no-files-found: error
           retention-days: 7

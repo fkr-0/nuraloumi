@@ -15,16 +15,39 @@ test -d /out
 test ! -e /out/stage
 case "${CI_WPE_RESUME:-0}" in 0|1) ;; *) echo 'invalid resume mode' >&2; exit 2 ;; esac
 
+# Validate independent profile options before installing build dependencies.
+source_profile=$(sh /work/scripts/wpe-source-profile.sh plan /work)
+profile_sha256=$(printf '%s\n' "$source_profile" | sha256sum | cut -d ' ' -f1)
+target_jit=$(printf '%s\n' "$source_profile" | sed -n 's/^cmake_jit=//p')
+printf '%s\n' "$source_profile" > /out/SOURCE-PROFILE.txt
+
 # Build on the target libc/ISA rather than mixing glibc and musl development
 # sysroots. Dependencies are explicit; hosted Arm64 must pass native AArch32 preflight.
 apk add --no-cache \
   build-base binutils cmake ninja pkgconf python3 perl ruby bison flex gperf \
-  git curl tar xz meson linux-headers \
+  git curl tar xz meson linux-headers patch \
   glib-dev harfbuzz-dev icu-dev libjpeg-turbo-dev libepoxy-dev \
   libgcrypt-dev libsoup3-dev libtasn1-dev libxkbcommon-dev libxml2-dev libxslt-dev hyphen-dev \
   libpng-dev sqlite-dev libwebp-dev zlib-dev freetype-dev \
   json-glib-dev wayland-dev wayland-protocols mesa-dev libdrm-dev \
-  gettext-dev libseccomp-dev bubblewrap xdg-dbus-proxy
+  gettext-dev libseccomp-dev bubblewrap xdg-dbus-proxy \
+  gstreamer-dev gstreamer-tools gst-plugins-base-dev gst-plugins-bad-dev \
+  gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav
+
+# Media is a required producer feature, not an opt-in CPU-only diagnostic.
+case "${CI_WPE_MEDIA:-1}" in
+  1) ;;
+  *) echo 'GPU media producer requires CI_WPE_MEDIA=1' >&2; exit 2 ;;
+esac
+
+# These factories are needed for upload/convert and ordinary demux/decode.
+# A present .so alone does not prove a usable factory; inspect registration.
+for factory in glupload glcolorconvert appsrc decodebin h264parse avdec_h264; do
+  gst-inspect-1.0 "$factory" >/dev/null 2>&1 || {
+    echo "missing GStreamer factory: $factory" >&2
+    exit 2
+  }
+done
 
 mkdir -p /out/src /out/build /out/stage
 printf '%s  %s\n' \
@@ -40,6 +63,7 @@ if [ "${CI_WPE_RESUME:-0}" = 1 ]; then
   grep -Fx "source_sha=$CI_SOURCE_SHA" /out/BUILD-PROVENANCE.txt
   grep -Fx "builder_sha256=$builder_sha256" /out/BUILD-PROVENANCE.txt
   grep -Fx "packages_sha256=$packages_sha256" /out/BUILD-PROVENANCE.txt
+  grep -Fx "profile_sha256=$profile_sha256" /out/BUILD-PROVENANCE.txt
   test -s /out/build/webkit/build.ninja
   test -f /out/src/wpewebkit-2.54.2/CMakeLists.txt
   echo 'WPE_RESTORED_NINJA=VERIFIED'
@@ -79,6 +103,15 @@ if link not in text:
         raise SystemExit(f"unexpected WPE 2.54.2 target layout: {cmake}")
     cmake.write_text(text.replace(needle, needle + link, 1))
 PY
+  # The WPE WebProcess GBM/EGL path is patched by the separately owned lane A.
+  test -f /work/scripts/patch_wpe_egl_bootstrap.py || {
+    echo 'missing source-backed WPE GBM/EGL bootstrap patch' >&2
+    exit 2
+  }
+  python3 /work/scripts/patch_wpe_egl_bootstrap.py /out/src/wpewebkit-2.54.2
+  # Explicitly selected source patches, after EGL bootstrap.
+  sh /work/scripts/wpe-source-profile.sh apply /work /out/src/wpewebkit-2.54.2 > /out/SOURCE-PROFILE.applied
+  cmp /out/SOURCE-PROFILE.txt /out/SOURCE-PROFILE.applied
 fi
 
 # Tegra2: ARMv7 hardfloat, VFPv3-D16, no NEON or hardware division.
@@ -100,12 +133,13 @@ cmake -S /out/src/wpewebkit-2.54.2 -B /out/build/webkit -G Ninja \
   -DENABLE_WPE_PLATFORM=ON -DENABLE_WPE_PLATFORM_WAYLAND=ON \
   -DENABLE_WPE_PLATFORM_HEADLESS=ON -DENABLE_WPE_PLATFORM_DRM=OFF \
   -DENABLE_WPE_LEGACY_API=OFF -DENABLE_BUBBLEWRAP_SANDBOX=ON \
-  -DENABLE_GPU_PROCESS=OFF -DUSE_GBM=OFF -DUSE_LIBDRM=OFF \
-  -DENABLE_VIDEO=OFF -DENABLE_WEB_AUDIO=OFF -DENABLE_WEBGL=OFF -DUSE_GSTREAMER=OFF \
+  -DENABLE_GPU_PROCESS=OFF -DUSE_GBM=ON -DUSE_LIBDRM=ON \
+  -DENABLE_VIDEO=ON -DENABLE_WEB_AUDIO=ON -DENABLE_WEBGL=OFF -DUSE_GSTREAMER=ON \
+  -DUSE_GSTREAMER_GL=ON \
   -DENABLE_MEDIA_STREAM=OFF -DENABLE_MEDIA_RECORDER=OFF \
   -DENABLE_INTROSPECTION=OFF -DENABLE_DOCUMENTATION=OFF \
   -DENABLE_SPELLCHECK=OFF -DENABLE_SPEECH_SYNTHESIS=OFF \
-  -DENABLE_JOURNALD_LOG=OFF -DENABLE_JIT=OFF \
+  -DENABLE_JOURNALD_LOG=OFF -DENABLE_JIT="$target_jit" -DENABLE_DFG_JIT=OFF \
   -DUSE_ATK=OFF -DUSE_FLITE=OFF -DUSE_JPEGXL=OFF \
   -DUSE_AVIF=OFF -DUSE_LCMS=OFF -DUSE_WOFF2=OFF \
   -DUSE_LIBBACKTRACE=OFF -DUSE_SYSTEM_SYSPROF_CAPTURE=OFF -DUSE_SYSTEM_UNIFDEF=OFF
@@ -113,6 +147,22 @@ cmake -S /out/src/wpewebkit-2.54.2 -B /out/build/webkit -G Ninja \
 # over our actual ARMv7 userspace ABI, or no bmalloc implementation was chosen.
 grep -Fx 'CMAKE_SYSTEM_PROCESSOR:INTERNAL=armv7l' /out/build/webkit/CMakeCache.txt >/dev/null || {
   echo 'WPE CMake did not select the ARMv7 target processor' >&2
+  exit 2
+}
+for feature in ENABLE_VIDEO USE_GSTREAMER USE_GSTREAMER_GL USE_GBM USE_LIBDRM; do
+  grep -Fx "$feature:BOOL=ON" /out/build/webkit/CMakeCache.txt >/dev/null || {
+    echo "required GPU media CMakeCache feature missing: $feature" >&2
+    exit 2
+  }
+done
+# Baseline is compile-time opt-in; upstream 32-bit runtime default stays OFF.
+# Enable explicitly with JSC_useJIT=true during controlled comparison.
+grep -Fx "ENABLE_JIT:BOOL=$target_jit" /out/build/webkit/CMakeCache.txt >/dev/null || {
+  echo 'WPE CMake did not select the requested JSC JIT profile' >&2
+  exit 2
+}
+grep -Fx 'ENABLE_DFG_JIT:BOOL=OFF' /out/build/webkit/CMakeCache.txt >/dev/null || {
+  echo 'WPE CMake unexpectedly enabled the DFG JIT (Baseline only on Tegra2)' >&2
   exit 2
 }
 grep -Fx 'USE_MIMALLOC:BOOL=ON' /out/build/webkit/CMakeCache.txt >/dev/null || {
@@ -124,8 +174,8 @@ grep -Fx 'USE_SYSTEM_MALLOC:BOOL=OFF' /out/build/webkit/CMakeCache.txt >/dev/nul
   exit 2
 }
 if [ "${CI_WPE_RESUME:-0}" = 0 ]; then
-  printf 'source_sha=%s\nbuilder_sha256=%s\npackages_sha256=%s\nqualification=UNQUALIFIED\n' \
-    "$CI_SOURCE_SHA" "$builder_sha256" "$packages_sha256" > /out/BUILD-PROVENANCE.txt
+  printf 'source_sha=%s\nbuilder_sha256=%s\npackages_sha256=%s\nprofile_sha256=%s\nqualification=UNQUALIFIED\n' \
+    "$CI_SOURCE_SHA" "$builder_sha256" "$packages_sha256" "$profile_sha256" > /out/BUILD-PROVENANCE.txt
 fi
 # Compile the formerly failing object-library target first. This checks
 # allocator macros on real WPEPlatform sources before the larger link graph.
@@ -144,6 +194,16 @@ test -x /out/stage/usr/libexec/nuraloumi/browser/nurabrowser-core
 test -x /out/stage/usr/libexec/nuraloumi/browser/libexec/WPEWebProcess
 test -x /out/stage/usr/libexec/nuraloumi/browser/libexec/WPENetworkProcess
 
+# GStreamer plugins are dlopen dependencies installed by Alpine, not linked
+# dependencies of the engine ELF. Preserve inventory for downstream packaging;
+# this does NOT qualify the staged tree as self-contained or device-ready.
+gst-inspect-1.0 --version > /out/GSTREAMER-VERSION.txt
+: > /out/GSTREAMER-FACTORIES.txt
+for factory in glupload glcolorconvert appsrc decodebin h264parse avdec_h264; do
+  printf 'factory=%s\n' "$factory" >> /out/GSTREAMER-FACTORIES.txt
+  gst-inspect-1.0 "$factory" | sed -n '/^[[:space:]]*Filename[[:space:]]/p' >> /out/GSTREAMER-FACTORIES.txt
+done
+
 # Deliberately omit runtime.json and every PASS qualification: this install
 # tree lacks complete shared-library/dlopen closure and device sandbox/pixel
 # evidence, so package/xtask must reject it.
@@ -151,13 +211,15 @@ test -x /out/stage/usr/libexec/nuraloumi/browser/libexec/WPENetworkProcess
   echo 'schema=nurabrowser-wpe-musl-candidate-v1'
   echo "source_sha=$CI_SOURCE_SHA"
   echo 'upstream_wpewebkit=2.54.2'
+  echo "source_profile_sha256=$profile_sha256"
   echo 'target=armv7-unknown-linux-musleabihf'
   echo 'runtime_qualification=UNQUALIFIED'
   echo 'device_deployment=FORBIDDEN'
   echo 'missing=transitive_elf_dlopen_sandbox_real_pixels'
+  echo 'media_missing=gstgl_context_frame_advance'
 } > /out/CANDIDATE-ONLY.txt
 apk info -vv > /out/ALPINE-PACKAGES.txt
 (cd /out/stage && find . -type f -exec sha256sum '{}' + | sort > /out/STAGED-SHA256SUMS.txt)
-tar -C /out -cf /out/nurabrowser-wpe-musl-candidate.tar stage CANDIDATE-ONLY.txt ALPINE-PACKAGES.txt STAGED-SHA256SUMS.txt
+tar -C /out -cf /out/nurabrowser-wpe-musl-candidate.tar stage CANDIDATE-ONLY.txt ALPINE-PACKAGES.txt STAGED-SHA256SUMS.txt GSTREAMER-VERSION.txt GSTREAMER-FACTORIES.txt SOURCE-PROFILE.txt
 sha256sum /out/nurabrowser-wpe-musl-candidate.tar > /out/SHA256SUMS.txt
 echo 'WPE_ARMV7_MUSL_CANDIDATE=BUILT qualification=UNQUALIFIED'
