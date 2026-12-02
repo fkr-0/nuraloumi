@@ -152,10 +152,11 @@ for feature in ENABLE_VIDEO USE_GSTREAMER USE_GSTREAMER_GL USE_GBM USE_LIBDRM; d
     exit 2
   }
 done
-# Only the Baseline JIT is compiled in for Tegra2 (Thumb-2, VFPv3-D16: no NEON, d16-d31 or
-# hardware division are emitted, see the -mcpu/-mfpu flags above). JSC keeps it off
-# by default on 32-bit (jitEnabledByDefault() == isAddress64Bit()); enable per process
-# with JSC_useJIT=true only for qualification.
+# The Baseline JIT is compiled in and ON by default for Tegra2 (Thumb-2,
+# VFPv3-D16: no NEON, d16-d31 or hardware division are emitted, see the
+# -mcpu/-mfpu flags above). Patch 0003 restores ENABLE_JIT in PlatformEnable.h
+# for ARM_THUMB2 hard-float Linux and sets jitEnabledByDefault() = true.
+# DFG/FTL/WebAssembly JIT remain disabled. Kill switch: JSC_useJIT=false.
 grep -Fx 'ENABLE_JIT:BOOL=ON' /out/build/webkit/CMakeCache.txt >/dev/null || {
   echo 'WPE CMake did not enable the JSC JIT' >&2
   exit 2

@@ -47,6 +47,11 @@ class WpeMuslProducerCiTests(unittest.TestCase):
         self.assertIn("WPE_SOURCE_PATCH=", self.builder)
         patches = sorted((ROOT / "patches/wpewebkit-2.54.2").glob("*.patch"))
         self.assertTrue(patches)
+        # Expect at least: 0001 depth-only, 0002 live-seekable, 0003 JIT re-enable
+        self.assertGreaterEqual(len(patches), 3)
+        patch_names = [p.name for p in patches]
+        self.assertTrue(any("depth-only" in n for n in patch_names))
+        self.assertTrue(any("jit" in n.lower() or "baseline" in n.lower() for n in patch_names))
         for patch in patches:
             text = patch.read_text(encoding="utf-8")
             self.assertIn("\n--- a/Source/", text)

@@ -1,0 +1,316 @@
+diff --git a/Source/JavaScriptCore/assembler/ARMv7Assembler.h b/Source/JavaScriptCore/assembler/ARMv7Assembler.h
+index 02a6029..9073747 100644
+--- a/Source/JavaScriptCore/assembler/ARMv7Assembler.h
++++ b/Source/JavaScriptCore/assembler/ARMv7Assembler.h
+@@ -2230,6 +2230,10 @@ public:
+         m_formatter.vfpMemOp(OP_VSTMIA, OP_VSTMIAb, true, rn, rs, count << 3);
+     }
+ 
++#if CPU(ARM_NEON)
++    // VAND/VORR (register, D form) are Advanced SIMD instructions. They are
++    // UNDEFINED on VFP-only cores such as Tegra20 (VFPv3-D16, no NEON), so only
++    // provide them when the build targets NEON.
+     void vand(FPDoubleRegisterID rd, FPDoubleRegisterID rn, FPDoubleRegisterID rm)
+     {
+         m_formatter.vfpOp(OP_VAND_T1, OP_VAND_T1b, true, rn, rd, rm);
+@@ -2239,6 +2243,7 @@ public:
+     {
+         m_formatter.vfpOp(OP_VORR_T1, OP_VORR_T1b, true, rn, rd, rm);
+     }
++#endif
+ 
+     void vadd(FPSingleRegisterID rd, FPSingleRegisterID rn, FPSingleRegisterID rm)
+     {
+diff --git a/Source/JavaScriptCore/assembler/MacroAssemblerARMv7.h b/Source/JavaScriptCore/assembler/MacroAssemblerARMv7.h
+index d764ed6..fe4977b 100644
+--- a/Source/JavaScriptCore/assembler/MacroAssemblerARMv7.h
++++ b/Source/JavaScriptCore/assembler/MacroAssemblerARMv7.h
+@@ -2127,6 +2127,7 @@ public:
+         m_assembler.vmul(dest, op1, op2);
+     }
+ 
++#if CPU(ARM_NEON)
+     void andFloat(FPRegisterID op1, FPRegisterID op2, FPRegisterID dest)
+     {
+         m_assembler.vand(dest, op1, op2);
+@@ -2146,6 +2147,52 @@ public:
+     {
+         m_assembler.vorr(dest, op1, op2);
+     }
++#else
++    // No Advanced SIMD (e.g. Tegra20, VFPv3-D16): VAND/VORR would raise SIGILL.
++    // Perform the bitwise operation on the 32-bit halves in the core macro
++    // scratch registers instead (the offlineasm ARMv7 backend does the same).
++    void andFloat(FPRegisterID op1, FPRegisterID op2, FPRegisterID dest)
++    {
++        fpBitwiseViaCoreRegisters(op1, op2, dest, false, [&](RegisterID a, RegisterID b) { m_assembler.ARM_and(a, a, b); });
++    }
++
++    void andDouble(FPRegisterID op1, FPRegisterID op2, FPRegisterID dest)
++    {
++        fpBitwiseViaCoreRegisters(op1, op2, dest, true, [&](RegisterID a, RegisterID b) { m_assembler.ARM_and(a, a, b); });
++    }
++
++    void orFloat(FPRegisterID op1, FPRegisterID op2, FPRegisterID dest)
++    {
++        fpBitwiseViaCoreRegisters(op1, op2, dest, false, [&](RegisterID a, RegisterID b) { m_assembler.orr(a, a, b); });
++    }
++
++    void orDouble(FPRegisterID op1, FPRegisterID op2, FPRegisterID dest)
++    {
++        fpBitwiseViaCoreRegisters(op1, op2, dest, true, [&](RegisterID a, RegisterID b) { m_assembler.orr(a, a, b); });
++    }
++
++private:
++    template<typename Functor>
++    void fpBitwiseViaCoreRegisters(FPRegisterID op1, FPRegisterID op2, FPRegisterID dest, bool isDouble, const Functor& emitOp)
++    {
++        cachedDataTempRegister().invalidate();
++        cachedAddressTempRegister().invalidate();
++        // Low word (the whole value for Float). Writing dest's low single never
++        // clobbers the high singles of op1/op2, so aliasing is safe.
++        m_assembler.vmov(dataTempRegister, ARMRegisters::asSingle(op1));
++        m_assembler.vmov(addressTempRegister, ARMRegisters::asSingle(op2));
++        emitOp(dataTempRegister, addressTempRegister);
++        m_assembler.vmov(ARMRegisters::asSingle(dest), dataTempRegister);
++        if (!isDouble)
++            return;
++        m_assembler.vmov(dataTempRegister, ARMRegisters::asSingleUpper(op1));
++        m_assembler.vmov(addressTempRegister, ARMRegisters::asSingleUpper(op2));
++        emitOp(dataTempRegister, addressTempRegister);
++        m_assembler.vmov(ARMRegisters::asSingleUpper(dest), dataTempRegister);
++    }
++
++public:
++#endif
+ 
+     void sqrtFloat(FPRegisterID src, FPRegisterID dest)
+     {
+diff --git a/Source/JavaScriptCore/bytecode/CodeBlockInlines.h b/Source/JavaScriptCore/bytecode/CodeBlockInlines.h
+index d04dddf..d33f243 100644
+--- a/Source/JavaScriptCore/bytecode/CodeBlockInlines.h
++++ b/Source/JavaScriptCore/bytecode/CodeBlockInlines.h
+@@ -29,6 +29,7 @@
+ #include "BytecodeStructs.h"
+ #include "CodeBlock.h"
+ #include "DFGJITCode.h"
++#include "JumpTable.h"
+ #include "UnlinkedMetadataTableInlines.h"
+ 
+ namespace JSC {
+diff --git a/Source/JavaScriptCore/bytecode/InlineCacheCompiler.cpp b/Source/JavaScriptCore/bytecode/InlineCacheCompiler.cpp
+index c6ad00c..8d22c67 100644
+--- a/Source/JavaScriptCore/bytecode/InlineCacheCompiler.cpp
++++ b/Source/JavaScriptCore/bytecode/InlineCacheCompiler.cpp
+@@ -2036,7 +2036,12 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
+ 
+     case AccessCase::ArrayLengthStore: {
+         ASSERT(!accessCase.viaGlobalProxy());
+-
++#if USE(JSVALUE32_64)
++        // The ArrayLengthStore handler is 64-bit only (it fills holes with 64-bit
++        // stores); Repatch never creates this case on 32-bit platforms.
++        UNUSED_VARIABLE(scratchGPR);
++        RELEASE_ASSERT_NOT_REACHED();
++#else
+         jit.load8(CCallHelpers::Address(baseGPR, JSCell::indexingTypeAndMiscOffset()), scratchGPR);
+         jit.and32(CCallHelpers::TrustedImm32(IndexingModeMask), scratchGPR);
+         auto isInt32 = jit.branch32(CCallHelpers::Equal, scratchGPR, CCallHelpers::TrustedImm32(IsArray | Int32Shape));
+@@ -2081,6 +2086,7 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
+         } else
+             m_failAndIgnore.append(failAndIgnore);
+         return;
++#endif // USE(JSVALUE32_64)
+     }
+ 
+     case AccessCase::RegExpLastIndexStore: {
+@@ -2468,7 +2474,7 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
+         fallThrough.append(jit.branchIfNotTrue(m_propertyCache.propertyGPR()));
+ #else
+         fallThrough.append(jit.branch32(CCallHelpers::NotEqual, m_propertyCache.propertyTagGPR(), CCallHelpers::TrustedImm32(JSValue::BooleanTag)));
+-        fallThrough.append(jit.branchTest32(CCallHelpers::Zero, m_propertyCache.propertyPayloadGPR(), CCallHelpers::TrustedImm32(1)));
++        fallThrough.append(jit.branchTest32(CCallHelpers::Zero, m_propertyCache.propertyGPR(), CCallHelpers::TrustedImm32(1)));
+ #endif
+         emitDefaultGuard();
+         break;
+@@ -2482,7 +2488,7 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
+         fallThrough.append(jit.branchIfNotFalse(m_propertyCache.propertyGPR()));
+ #else
+         fallThrough.append(jit.branch32(CCallHelpers::NotEqual, m_propertyCache.propertyTagGPR(), CCallHelpers::TrustedImm32(JSValue::BooleanTag)));
+-        fallThrough.append(jit.branchTest32(CCallHelpers::NonZero, m_propertyCache.propertyPayloadGPR(), CCallHelpers::TrustedImm32(1)));
++        fallThrough.append(jit.branchTest32(CCallHelpers::NonZero, m_propertyCache.propertyGPR(), CCallHelpers::TrustedImm32(1)));
+ #endif
+         emitDefaultGuard();
+         break;
+@@ -3535,7 +3541,14 @@ void InlineCacheCompiler::generateAccessCase(unsigned index, AccessCase& accessC
+ 
+             CCallHelpers::JumpList slowCases;
+             ASSERT(!useHandlerIC());
++#if USE(JSVALUE64)
+             slowCases.append(jit.loadMegamorphicGetterSetter(vm, baseGPR, InvalidGPRReg, uid, scratchGPR, scratch2GPR, scratch3GPR, scratch4GPR));
++#else
++            // AssemblyHelpers::loadMegamorphicGetterSetter() is 64-bit only and
++            // LoadMegamorphicGetter is never created on 32-bit platforms.
++            UNUSED_VARIABLE(uid);
++            RELEASE_ASSERT_NOT_REACHED();
++#endif
+ 
+             allocator.restoreReusedRegistersByPopping(jit, preservedState);
+ 
+@@ -8382,6 +8395,7 @@ MacroAssemblerCodeRef<JITThunkPtrTag> getByIdMissHandler(VM&) { return { }; }
+ MacroAssemblerCodeRef<JITThunkPtrTag> getByIdCustomAccessorHandler(VM&) { return { }; }
+ MacroAssemblerCodeRef<JITThunkPtrTag> getByIdCustomValueHandler(VM&) { return { }; }
+ MacroAssemblerCodeRef<JITThunkPtrTag> getByIdGetterHandler(VM&) { return { }; }
++MacroAssemblerCodeRef<JITThunkPtrTag> getByIdMegamorphicGetterHandler(VM&) { return { }; }
+ MacroAssemblerCodeRef<JITThunkPtrTag> getByIdProxyObjectLoadHandler(VM&) { return { }; }
+ MacroAssemblerCodeRef<JITThunkPtrTag> getByIdModuleNamespaceLoadHandler(VM&) { return { }; }
+ MacroAssemblerCodeRef<JITThunkPtrTag> putByIdReplaceHandler(VM&) { return { }; }
+diff --git a/Source/JavaScriptCore/bytecode/InlineCacheCompiler.h b/Source/JavaScriptCore/bytecode/InlineCacheCompiler.h
+index 41ac334..e7d415d 100644
+--- a/Source/JavaScriptCore/bytecode/InlineCacheCompiler.h
++++ b/Source/JavaScriptCore/bytecode/InlineCacheCompiler.h
+@@ -28,6 +28,7 @@
+ #if ENABLE(JIT)
+ 
+ #include "AccessCase.h"
++#include "CCallHelpers.h"
+ #include "InlineCacheHandler.h"
+ #include "JITStubRoutine.h"
+ #include "JSFunctionInlines.h"
+diff --git a/Source/JavaScriptCore/bytecode/Repatch.cpp b/Source/JavaScriptCore/bytecode/Repatch.cpp
+index 8d01130..1cbfe24 100644
+--- a/Source/JavaScriptCore/bytecode/Repatch.cpp
++++ b/Source/JavaScriptCore/bytecode/Repatch.cpp
+@@ -1042,8 +1042,11 @@ static InlineCacheAction tryCachePutBy(JSGlobalObject* globalObject, CodeBlock*
+         RefPtr<AccessCase> newCase;
+ 
+         if (propertyName == vm.propertyNames->length) {
++#if USE(JSVALUE64)
++            // ArrayLengthStore code generation is 64-bit only.
+             if (baseCell->type() == ArrayType)
+                 newCase = AccessCase::create(vm, codeBlock, AccessCase::ArrayLengthStore, propertyName);
++#endif
+         } else if (propertyName == vm.propertyNames->lastIndex) {
+             if (is<RegExpObject>(baseCell))
+                 newCase = AccessCase::create(vm, codeBlock, AccessCase::RegExpLastIndexStore, propertyName);
+diff --git a/Source/JavaScriptCore/jit/AssemblyHelpers.h b/Source/JavaScriptCore/jit/AssemblyHelpers.h
+index dde84d4..1b3c173 100644
+--- a/Source/JavaScriptCore/jit/AssemblyHelpers.h
++++ b/Source/JavaScriptCore/jit/AssemblyHelpers.h
+@@ -2109,6 +2109,7 @@ public:
+         storePtr(TrustedImmPtr(nullptr), Address(resultGPR, JSObject::butterflyOffset()));
+     }
+ 
++#if USE(JSVALUE64)
+     template<typename StructureType>
+     void emitAllocateJSBigInt64(VM& vm, GPRReg resultGPR, GPRReg valueGPR, GPRReg scratchGPR1, GPRReg scratchGPR2, StructureType structure, bool isSigned, JumpList& slowCases)
+     {
+@@ -2141,6 +2142,7 @@ public:
+ 
+         done.link(this);
+     }
++#endif // USE(JSVALUE64)
+ 
+     enum LazyGlobalObjectLoadTag { LazyBaselineGlobalObject };
+     JumpList branchIfValue(VM&, JSValueRegs, GPRReg scratch, GPRReg scratchIfShouldCheckMasqueradesAsUndefined, FPRReg, FPRReg, bool shouldCheckMasqueradesAsUndefined, Variant<JSGlobalObject*, GPRReg, LazyGlobalObjectLoadTag>, bool negateResult);
+diff --git a/Source/JavaScriptCore/jit/GCAwareJITStubRoutine.h b/Source/JavaScriptCore/jit/GCAwareJITStubRoutine.h
+index 6bd01c1..d58d82a 100644
+--- a/Source/JavaScriptCore/jit/GCAwareJITStubRoutine.h
++++ b/Source/JavaScriptCore/jit/GCAwareJITStubRoutine.h
+@@ -25,6 +25,7 @@
+ 
+ #pragma once
+ 
++#include <JavaScriptCore/CallFrame.h>
+ #include <JavaScriptCore/DFGCodeOriginPool.h>
+ #include <JavaScriptCore/JITStubRoutine.h>
+ #include <JavaScriptCore/JSObject.h>
+diff --git a/Source/JavaScriptCore/jit/JITInlineCacheGenerator.h b/Source/JavaScriptCore/jit/JITInlineCacheGenerator.h
+index 4572654..b6ef32c 100644
+--- a/Source/JavaScriptCore/jit/JITInlineCacheGenerator.h
++++ b/Source/JavaScriptCore/jit/JITInlineCacheGenerator.h
+@@ -55,7 +55,12 @@ enum class AccessType : int8_t;
+ enum class CacheType : int8_t;
+ enum class JITType : uint8_t;
+ 
++#if ENABLE(DFG_JIT)
+ using CompileTimePropertyInlineCache = Variant<PropertyInlineCache*, BaselineUnlinkedPropertyInlineCache*, DFG::UnlinkedPropertyInlineCache*>;
++#else
++// Baseline-only builds (ARMv7 Thumb-2): DFG::UnlinkedPropertyInlineCache is never defined.
++using CompileTimePropertyInlineCache = Variant<PropertyInlineCache*, BaselineUnlinkedPropertyInlineCache*>;
++#endif
+ 
+ class JITInlineCacheGenerator {
+ protected:
+diff --git a/Source/JavaScriptCore/runtime/JSCJSValue.h b/Source/JavaScriptCore/runtime/JSCJSValue.h
+index a135398..f5487b3 100644
+--- a/Source/JavaScriptCore/runtime/JSCJSValue.h
++++ b/Source/JavaScriptCore/runtime/JSCJSValue.h
+@@ -34,6 +34,10 @@
+ #include <wtf/Noncopyable.h>
+ #include <wtf/Nonmovable.h>
+ #include <wtf/TriState.h>
++#if USE(JSVALUE32_64)
++// WTF::storeStoreFence() for the ENABLE(CONCURRENT_JS) 32-bit helpers below.
++#include <wtf/Atomics.h>
++#endif
+ 
+ namespace JSC {
+ 
+diff --git a/Source/JavaScriptCore/runtime/Options.h b/Source/JavaScriptCore/runtime/Options.h
+index 308c8da..3249b4f 100644
+--- a/Source/JavaScriptCore/runtime/Options.h
++++ b/Source/JavaScriptCore/runtime/Options.h
+@@ -174,7 +174,14 @@ private:
+     static unsigned computeNumberOfGCMarkers(unsigned maxNumberOfGCMarkers);
+     static unsigned computeNumberOfWorkerThreads(int maxNumberOfWorkerThreads, int minimum = 1);
+     static int32_t computePriorityDeltaOfWorkerThreads(int32_t twoCorePriorityDelta, int32_t multiCorePriorityDelta);
++#if CPU(ARM_THUMB2) && ENABLE(JIT)
++    // Nura SL101 (Tegra20): only the Baseline JIT is compiled in on ARMv7 Thumb-2
++    // (DFG/FTL/Wasm are compiled out), so allow it by default. JSC_useJIT=false
++    // returns to the LLInt at run time.
++    static constexpr bool jitEnabledByDefault() { return true; }
++#else
+     static constexpr bool jitEnabledByDefault() { return isAddress64Bit(); }
++#endif
+     static constexpr bool ipintEnabledByDefault() { return isARM64() || isARM64E() || isX86_64(); }
+     static double defaultQuickDFGTierUpThresholdFactor()
+     {
+diff --git a/Source/JavaScriptCore/runtime/ScriptExecutable.cpp b/Source/JavaScriptCore/runtime/ScriptExecutable.cpp
+index 76a66a0..4220b21 100644
+--- a/Source/JavaScriptCore/runtime/ScriptExecutable.cpp
++++ b/Source/JavaScriptCore/runtime/ScriptExecutable.cpp
+@@ -26,6 +26,7 @@
+ #include "config.h"
+ 
+ #include "CodeBlock.h"
++#include "CompilationResult.h"
+ #include "Debugger.h"
+ #include "EvalCodeBlock.h"
+ #include "FunctionCodeBlock.h"
+diff --git a/Source/WTF/wtf/PlatformEnable.h b/Source/WTF/wtf/PlatformEnable.h
+index 08d8ea5..bc3d7e8 100644
+--- a/Source/WTF/wtf/PlatformEnable.h
++++ b/Source/WTF/wtf/PlatformEnable.h
+@@ -726,9 +726,21 @@
+ #endif
+ 
+ #if USE(JSVALUE32_64)
++#if CPU(ARM_THUMB2) && CPU(ARM_HARDFP) && OS(LINUX)
++/* Nura SL101 (Tegra20, Cortex-A9, VFPv3-D16, no NEON, no IDIV): re-enable the
++   Baseline JIT only on ARMv7 Thumb-2 hard-float Linux. This restores the
++   pre-309239@main behaviour for ENABLE_JIT; DFG/FTL/WebAssembly stay disabled
++   below. Upstream disabled this in 309239@main (bug 309496) and deleted the
++   ARMv7 JIT afterwards in 318389@main. */
++#if !defined(ENABLE_JIT)
++#define ENABLE_JIT 1
++#endif
++#else
++/* Disable JIT on all other 32bit architectures. */
+ #undef ENABLE_JIT
+ #define ENABLE_JIT 0
+ #endif
++#endif
+ 
+ #if CPU(RISCV64)
+ #undef ENABLE_WEBASSEMBLY
