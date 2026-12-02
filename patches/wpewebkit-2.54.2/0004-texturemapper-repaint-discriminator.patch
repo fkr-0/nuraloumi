@@ -1,0 +1,60 @@
+SL101: opt-in TextureMapper source repaint versus platform damage A/B.
+No default behaviour change. Neither mode is a qualified correction.
+
+--- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
++++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
+@@ -49,6 +49,7 @@
+ #include <skia/core/SkFontMgr.h>
+ #include <skia/core/SkPaint.h>
+ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
++#include <wtf/Assertions.h>
+ #include <wtf/SetForScope.h>
+ #include <wtf/SystemTracing.h>
+ #include <wtf/TZoneMallocInlines.h>
+@@ -361,7 +362,26 @@
+     m_textureMapper->beginClip(TransformationMatrix(), FloatRoundedRect(clipRect));
+
+ #if ENABLE(DAMAGE_TRACKING)
++    // SL101 diagnostic only: isolate source paint restriction from platform damage.
++    // The switches are independent and off by default. This does not schedule
++    // extra frames or force upstream layer invalidation.
++    static const bool forceFullSourceRepaint = [] {
++        const auto* value = getenv("WEBKIT_SL101_FULL_SOURCE_REPAINT");
++        bool enabled = value && value[0] == '1' && !value[1];
++        if (enabled)
++            WTFLogAlways("SL101 TextureMapper full source repaint enabled");
++        return enabled;
++    }();
++    static const bool forceFullPlatformDamage = [] {
++        const auto* value = getenv("WEBKIT_SL101_FULL_PLATFORM_DAMAGE");
++        bool enabled = value && value[0] == '1' && !value[1];
++        if (enabled)
++            WTFLogAlways("SL101 TextureMapper full platform damage enabled");
++        return enabled;
++    }();
+     std::optional<FloatRoundedRect> rectContainingRegionThatActuallyChanged;
++    if (forceFullSourceRepaint)
++        m_textureMapper->setDamage(std::nullopt);
+     currentRootLayer.prepareForPainting(*m_textureMapper);
+     if (m_damage.flags) {
+         Damage frameDamage(size, m_damage.flags->contains(DamagePropagationFlags::Unified) ? Damage::Mode::BoundingBox : Damage::Mode::Rectangles);
+@@ -373,7 +393,7 @@
+         recordFrameDamage(WTF::move(frameDamage));
+
+         if (m_damage.flags->contains(DamagePropagationFlags::UseForCompositing)) {
+-            if (drawsOverlay()) {
++            if (forceFullSourceRepaint || drawsOverlay()) {
+                 // No damage means repaint the whole frame, so skip the scissor below too.
+                 m_textureMapper->setDamage(std::nullopt);
+             } else {
+@@ -408,6 +428,10 @@
+         // the damage rects visualized previous frame may not get erased if platform actually uses damage.
+         m_surface->setFrameDamageForPlatformOnly(Damage(size, Damage::Mode::Full));
+     }
++    // Preserve the swap-chain record from recordFrameDamage above. Only the
++    // outgoing platform damage is overridden, after painting and overlays.
++    if (forceFullPlatformDamage)
++        m_surface->setFrameDamageForPlatformOnly(Damage(size, Damage::Mode::Full));
+ #endif
+
+     m_textureMapper->endClip();
