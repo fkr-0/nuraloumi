@@ -38,6 +38,17 @@ done
 test "$count" -ge 4
 install -d "$pkg/usr/libexec/nuraloumi/browser"
 cp -R "$stage/libexec/nuraloumi/browser/." "$pkg/usr/libexec/nuraloumi/browser/"
+# Preserve the complete source-verified private GPU runtime, not merely
+# the browser engine. A software-only stage intentionally has no video tree.
+video="$stage/lib/nuraloumi/video"
+if [ -e "$video" ] || [ -L "$video" ]; then
+  test -d "$video" && test ! -L "$video"
+  test -s "$video/provenance.json"
+  test -s "$video/lib/libnuraloumi-video.so"
+  test -s "$video/gst/libgstv4l2codecs.so"
+  install -d "$pkg/usr/lib/nuraloumi/video"
+  cp -R "$video/." "$pkg/usr/lib/nuraloumi/video/"
+fi
 # Every packaged QoL launcher must already be an audited staging input.
 for required in nuraloumi-browser.desktop nuraloumi-player.desktop nuraloumi-files.desktop nuraloumi-notifications.desktop; do
   test -f "$stage/share/applications/$required" && test ! -L "$stage/share/applications/$required" || {
@@ -96,6 +107,11 @@ for desktop in "$stage"/share/applications/*.desktop; do
   cmp "$desktop" "$tmp/extracted/usr/share/applications/${desktop##*/}"
 done
 diff -r "$stage/libexec/nuraloumi/browser" "$tmp/extracted/usr/libexec/nuraloumi/browser"
+if [ -d "$video" ]; then
+  diff -r "$video" "$tmp/extracted/usr/lib/nuraloumi/video"
+else
+  test ! -e "$tmp/extracted/usr/lib/nuraloumi/video"
+fi
 cmp "$service" "$tmp/extracted/usr/share/dbus-1/services/org.freedesktop.Notifications.service"
 (cd "$out" && sha256sum "$filename") > "$out/$filename.sha256"
 echo "DEB_PACKAGE=PASS path=$out/$filename binaries=$count sha=$expected_sha"
