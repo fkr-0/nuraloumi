@@ -15,6 +15,12 @@ test -d /out
 test ! -e /out/stage
 case "${CI_WPE_RESUME:-0}" in 0|1) ;; *) echo 'invalid resume mode' >&2; exit 2 ;; esac
 
+# Validate independent profile options before installing build dependencies.
+source_profile=$(sh /work/scripts/wpe-source-profile.sh plan /work)
+profile_sha256=$(printf '%s\n' "$source_profile" | sha256sum | cut -d ' ' -f1)
+target_jit=$(printf '%s\n' "$source_profile" | sed -n 's/^cmake_jit=//p')
+printf '%s\n' "$source_profile" > /out/SOURCE-PROFILE.txt
+
 # Build on the target libc/ISA rather than mixing glibc and musl development
 # sysroots. Dependencies are explicit; hosted Arm64 must pass native AArch32 preflight.
 apk add --no-cache \
@@ -57,6 +63,7 @@ if [ "${CI_WPE_RESUME:-0}" = 1 ]; then
   grep -Fx "source_sha=$CI_SOURCE_SHA" /out/BUILD-PROVENANCE.txt
   grep -Fx "builder_sha256=$builder_sha256" /out/BUILD-PROVENANCE.txt
   grep -Fx "packages_sha256=$packages_sha256" /out/BUILD-PROVENANCE.txt
+  grep -Fx "profile_sha256=$profile_sha256" /out/BUILD-PROVENANCE.txt
   test -s /out/build/webkit/build.ninja
   test -f /out/src/wpewebkit-2.54.2/CMakeLists.txt
   echo 'WPE_RESTORED_NINJA=VERIFIED'
@@ -102,13 +109,9 @@ PY
     exit 2
   }
   python3 /work/scripts/patch_wpe_egl_bootstrap.py /out/src/wpewebkit-2.54.2
-  # Nura SL101 WebKit source patches, applied in name order after lane A.
-  for webkit_patch in /work/patches/wpewebkit-2.54.2/*.patch; do
-    test -f "$webkit_patch" || continue
-    patch -d /out/src/wpewebkit-2.54.2 -p1 --forward --batch --dry-run < "$webkit_patch"
-    patch -d /out/src/wpewebkit-2.54.2 -p1 --forward --batch < "$webkit_patch"
-    echo "WPE_SOURCE_PATCH=$(basename "$webkit_patch") $(sha256sum < "$webkit_patch" | cut -d ' ' -f1)"
-  done
+  # Explicitly selected source patches, after EGL bootstrap.
+  sh /work/scripts/wpe-source-profile.sh apply /work /out/src/wpewebkit-2.54.2 > /out/SOURCE-PROFILE.applied
+  cmp /out/SOURCE-PROFILE.txt /out/SOURCE-PROFILE.applied
 fi
 
 # Tegra2: ARMv7 hardfloat, VFPv3-D16, no NEON or hardware division.
@@ -136,7 +139,7 @@ cmake -S /out/src/wpewebkit-2.54.2 -B /out/build/webkit -G Ninja \
   -DENABLE_MEDIA_STREAM=OFF -DENABLE_MEDIA_RECORDER=OFF \
   -DENABLE_INTROSPECTION=OFF -DENABLE_DOCUMENTATION=OFF \
   -DENABLE_SPELLCHECK=OFF -DENABLE_SPEECH_SYNTHESIS=OFF \
-  -DENABLE_JOURNALD_LOG=OFF -DENABLE_JIT=ON -DENABLE_DFG_JIT=OFF \
+  -DENABLE_JOURNALD_LOG=OFF -DENABLE_JIT="$target_jit" -DENABLE_DFG_JIT=OFF \
   -DUSE_ATK=OFF -DUSE_FLITE=OFF -DUSE_JPEGXL=OFF \
   -DUSE_AVIF=OFF -DUSE_LCMS=OFF -DUSE_WOFF2=OFF \
   -DUSE_LIBBACKTRACE=OFF -DUSE_SYSTEM_SYSPROF_CAPTURE=OFF -DUSE_SYSTEM_UNIFDEF=OFF
@@ -152,13 +155,10 @@ for feature in ENABLE_VIDEO USE_GSTREAMER USE_GSTREAMER_GL USE_GBM USE_LIBDRM; d
     exit 2
   }
 done
-# The Baseline JIT is compiled in and ON by default for Tegra2 (Thumb-2,
-# VFPv3-D16: no NEON, d16-d31 or hardware division are emitted, see the
-# -mcpu/-mfpu flags above). Patch 0003 restores ENABLE_JIT in PlatformEnable.h
-# for ARM_THUMB2 hard-float Linux and sets jitEnabledByDefault() = true.
-# DFG/FTL/WebAssembly JIT remain disabled. Kill switch: JSC_useJIT=false.
-grep -Fx 'ENABLE_JIT:BOOL=ON' /out/build/webkit/CMakeCache.txt >/dev/null || {
-  echo 'WPE CMake did not enable the JSC JIT' >&2
+# Baseline is compile-time opt-in; upstream 32-bit runtime default stays OFF.
+# Enable explicitly with JSC_useJIT=true during controlled comparison.
+grep -Fx "ENABLE_JIT:BOOL=$target_jit" /out/build/webkit/CMakeCache.txt >/dev/null || {
+  echo 'WPE CMake did not select the requested JSC JIT profile' >&2
   exit 2
 }
 grep -Fx 'ENABLE_DFG_JIT:BOOL=OFF' /out/build/webkit/CMakeCache.txt >/dev/null || {
@@ -174,8 +174,8 @@ grep -Fx 'USE_SYSTEM_MALLOC:BOOL=OFF' /out/build/webkit/CMakeCache.txt >/dev/nul
   exit 2
 }
 if [ "${CI_WPE_RESUME:-0}" = 0 ]; then
-  printf 'source_sha=%s\nbuilder_sha256=%s\npackages_sha256=%s\nqualification=UNQUALIFIED\n' \
-    "$CI_SOURCE_SHA" "$builder_sha256" "$packages_sha256" > /out/BUILD-PROVENANCE.txt
+  printf 'source_sha=%s\nbuilder_sha256=%s\npackages_sha256=%s\nprofile_sha256=%s\nqualification=UNQUALIFIED\n' \
+    "$CI_SOURCE_SHA" "$builder_sha256" "$packages_sha256" "$profile_sha256" > /out/BUILD-PROVENANCE.txt
 fi
 # Compile the formerly failing object-library target first. This checks
 # allocator macros on real WPEPlatform sources before the larger link graph.
@@ -211,6 +211,7 @@ done
   echo 'schema=nurabrowser-wpe-musl-candidate-v1'
   echo "source_sha=$CI_SOURCE_SHA"
   echo 'upstream_wpewebkit=2.54.2'
+  echo "source_profile_sha256=$profile_sha256"
   echo 'target=armv7-unknown-linux-musleabihf'
   echo 'runtime_qualification=UNQUALIFIED'
   echo 'device_deployment=FORBIDDEN'
@@ -219,6 +220,6 @@ done
 } > /out/CANDIDATE-ONLY.txt
 apk info -vv > /out/ALPINE-PACKAGES.txt
 (cd /out/stage && find . -type f -exec sha256sum '{}' + | sort > /out/STAGED-SHA256SUMS.txt)
-tar -C /out -cf /out/nurabrowser-wpe-musl-candidate.tar stage CANDIDATE-ONLY.txt ALPINE-PACKAGES.txt STAGED-SHA256SUMS.txt GSTREAMER-VERSION.txt GSTREAMER-FACTORIES.txt
+tar -C /out -cf /out/nurabrowser-wpe-musl-candidate.tar stage CANDIDATE-ONLY.txt ALPINE-PACKAGES.txt STAGED-SHA256SUMS.txt GSTREAMER-VERSION.txt GSTREAMER-FACTORIES.txt SOURCE-PROFILE.txt
 sha256sum /out/nurabrowser-wpe-musl-candidate.tar > /out/SHA256SUMS.txt
 echo 'WPE_ARMV7_MUSL_CANDIDATE=BUILT qualification=UNQUALIFIED'

@@ -33,29 +33,61 @@ class WpeMuslProducerCiTests(unittest.TestCase):
         self.assertIn('python3 /work/scripts/patch_wpe_egl_bootstrap.py', self.builder)
 
     def test_tegra2_baseline_jit_and_source_patches(self):
-        # Baseline JIT only, built for Tegra2 (no NEON/IDIV via -mcpu/-mfpu); DFG stays off.
-        self.assertIn("-DENABLE_JIT=ON -DENABLE_DFG_JIT=OFF", self.builder)
-        self.assertNotIn("-DENABLE_JIT=OFF", self.builder)
+        self.assertIn('-DENABLE_JIT="$target_jit" -DENABLE_DFG_JIT=OFF', self.builder)
         self.assertIn("-mcpu=cortex-a9 -mfpu=vfpv3-d16", self.builder)
-        self.assertIn("grep -Fx 'ENABLE_JIT:BOOL=ON'", self.builder)
+        self.assertIn('ENABLE_JIT:BOOL=$target_jit', self.builder)
         self.assertIn("grep -Fx 'ENABLE_DFG_JIT:BOOL=OFF'", self.builder)
-        # Source patches apply after lane A, each with a dry run first, and are recorded.
         lane_a = self.builder.index("python3 /work/scripts/patch_wpe_egl_bootstrap.py")
-        loop = self.builder.index("for webkit_patch in /work/patches/wpewebkit-2.54.2/*.patch")
-        self.assertLess(lane_a, loop)
-        self.assertIn("--forward --batch --dry-run", self.builder)
-        self.assertIn("WPE_SOURCE_PATCH=", self.builder)
-        patches = sorted((ROOT / "patches/wpewebkit-2.54.2").glob("*.patch"))
-        self.assertTrue(patches)
-        # Expect at least: 0001 depth-only, 0002 live-seekable, 0003 JIT re-enable
-        self.assertGreaterEqual(len(patches), 3)
-        patch_names = [p.name for p in patches]
-        self.assertTrue(any("depth-only" in n for n in patch_names))
-        self.assertTrue(any("jit" in n.lower() or "baseline" in n.lower() for n in patch_names))
-        for patch in patches:
-            text = patch.read_text(encoding="utf-8")
-            self.assertIn("\n--- a/Source/", text)
-            self.assertIn("\n+++ b/Source/", text)
+        apply = self.builder.index("sh /work/scripts/wpe-source-profile.sh apply")
+        self.assertLess(lane_a, apply)
+        self.assertNotIn("*.patch", self.builder)
+        self.assertIn('profile_sha256=$profile_sha256', self.builder)
+        self.assertIn('cmp /out/SOURCE-PROFILE.txt /out/SOURCE-PROFILE.applied', self.builder)
+        self.assertIn('SOURCE-PROFILE.txt', self.workflow)
+        patch = ROOT / "patches/wpewebkit-2.54.2/0003-jsc-reenable-armv7-baseline-jit.patch"
+        self.assertNotIn("jitEnabledByDefault()", patch.read_text())
+
+    def test_profile_matrix_and_fail_closed(self):
+        import itertools
+        import os
+        names = ("CI_WPE_DEPTH_PATCH", "CI_WPE_LIVE_PATCH", "CI_WPE_BASELINE_JIT")
+        patches = sorted((ROOT / "patches/wpewebkit-2.54.2").glob("000[123]-*.patch"))
+        self.assertEqual(len(patches), 3)
+        diagnostic = ROOT / "patches/wpewebkit-2.54.2/0004-texturemapper-repaint-discriminator.patch"
+        diag_line = "patch=" + diagnostic.name + " " + hashlib.sha256(diagnostic.read_bytes()).hexdigest()
+        def plan(options, root=ROOT):
+            env = {k:v for k,v in os.environ.items() if k not in names}
+            env.update(options)
+            return subprocess.run(
+                ["sh", str(ROOT / "scripts/wpe-source-profile.sh"), "plan", str(root)],
+                env=env, capture_output=True, text=True, timeout=5,
+            )
+        self.assertEqual(plan({}).stdout, plan(dict(zip(names, "100"))).stdout)
+        profiles = set()
+        for bits in itertools.product("01", repeat=3):
+            result = plan(dict(zip(names, bits)))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            expected = [
+                "patch=" + p.name + " " + hashlib.sha256(p.read_bytes()).hexdigest()
+                for p, bit in zip(patches, bits) if bit == "1"
+            ]
+            self.assertEqual([x for x in result.stdout.splitlines() if x.startswith("patch=")], expected + [diag_line])
+            self.assertIn("cmake_jit=" + ("ON" if bits[2] == "1" else "OFF"), result.stdout)
+            self.assertIn("runtime_jit_default=OFF", result.stdout)
+            profiles.add(result.stdout)
+        self.assertEqual(len(profiles), 8)
+        for name in names:
+            self.assertNotEqual(plan({name: "yes"}).returncode, 0)
+            self.assertNotEqual(plan({name: ""}).returncode, 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dest = root / "patches/wpewebkit-2.54.2"
+            dest.mkdir(parents=True)
+            shutil.copyfile(patches[0], dest / patches[0].name)
+            shutil.copyfile(diagnostic, dest / diagnostic.name)
+            (dest / "9999-unselected.patch").write_text("not a real patch")
+            self.assertEqual(plan({}, root).stdout, plan({}).stdout)
+            self.assertNotEqual(plan({names[2]: "1"}, root).returncode, 0)
 
     def test_build_is_bounded_and_preserves_failure_status(self):
         for part in (

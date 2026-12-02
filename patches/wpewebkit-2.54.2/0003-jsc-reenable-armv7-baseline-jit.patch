@@ -257,25 +257,6 @@ index a135398..f5487b3 100644
  
  namespace JSC {
  
-diff --git a/Source/JavaScriptCore/runtime/Options.h b/Source/JavaScriptCore/runtime/Options.h
-index 308c8da..3249b4f 100644
---- a/Source/JavaScriptCore/runtime/Options.h
-+++ b/Source/JavaScriptCore/runtime/Options.h
-@@ -174,7 +174,14 @@ private:
-     static unsigned computeNumberOfGCMarkers(unsigned maxNumberOfGCMarkers);
-     static unsigned computeNumberOfWorkerThreads(int maxNumberOfWorkerThreads, int minimum = 1);
-     static int32_t computePriorityDeltaOfWorkerThreads(int32_t twoCorePriorityDelta, int32_t multiCorePriorityDelta);
-+#if CPU(ARM_THUMB2) && ENABLE(JIT)
-+    // Nura SL101 (Tegra20): only the Baseline JIT is compiled in on ARMv7 Thumb-2
-+    // (DFG/FTL/Wasm are compiled out), so allow it by default. JSC_useJIT=false
-+    // returns to the LLInt at run time.
-+    static constexpr bool jitEnabledByDefault() { return true; }
-+#else
-     static constexpr bool jitEnabledByDefault() { return isAddress64Bit(); }
-+#endif
-     static constexpr bool ipintEnabledByDefault() { return isARM64() || isARM64E() || isX86_64(); }
-     static double defaultQuickDFGTierUpThresholdFactor()
-     {
 diff --git a/Source/JavaScriptCore/runtime/ScriptExecutable.cpp b/Source/JavaScriptCore/runtime/ScriptExecutable.cpp
 index 76a66a0..4220b21 100644
 --- a/Source/JavaScriptCore/runtime/ScriptExecutable.cpp
