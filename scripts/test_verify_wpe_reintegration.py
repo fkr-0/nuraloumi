@@ -69,6 +69,71 @@ class VerificationGateTest(unittest.TestCase):
             result = gate.test_result("test", [], "3/3", env={}, cwd=self.root)
         self.assertEqual(result["status"], "fail")
 
+    @staticmethod
+    def unittest_report(count, *, skipped=0, expected_failure=False):
+        # Exercise the actual stdlib text runner, not a handcrafted success
+        # fixture; each case uses the same runner format as discovery.
+        def passed(self):
+            pass
+
+        def failed(self):
+            self.fail("fixture failure")
+
+        methods = {f"test_{i:03d}": unittest.skip("fixture")(passed) if i < skipped
+                   else unittest.expectedFailure(failed) if expected_failure else passed
+                   for i in range(count)}
+        suite = unittest.defaultTestLoader.loadTestsFromTestCase(
+            type("Fixture", (unittest.TestCase,), methods))
+        stream = io.StringIO()
+        result = unittest.TextTestRunner(stream=stream).run(suite)
+        return CompletedProcess([], 0 if result.wasSuccessful() else 1, "", stream.getvalue())
+
+    def test_candidate_counts_are_explicit_and_immutable(self):
+        for candidate, expected in gate.PATCHER_TEST_COUNTS.items():
+            with self.subTest(candidate=candidate):
+                self.assertEqual(gate.expected_patcher_tests(candidate), expected)
+                self.assertEqual(gate.expected_patcher_tests(candidate, expected), expected)
+                with self.assertRaises(ValueError):
+                    gate.expected_patcher_tests(candidate, expected - 1)
+        with self.assertRaises(ValueError):
+            gate.expected_patcher_tests("unknown")
+        for invalid in (0, -1, True):
+            with self.assertRaises(ValueError):
+                gate.expected_patcher_tests("unknown", invalid)
+        self.assertEqual(gate.expected_patcher_tests("unknown", 22), 22)
+
+    def test_actual_complete_patcher_reports_pass(self):
+        for count in (1, 18, 21):
+            with self.subTest(count=count):
+                result = gate.patcher_unittest_result(self.unittest_report(count), count)
+                self.assertEqual(result["status"], "pass")
+                self.assertEqual(result["expected"], f"{count}/{count}")
+
+    def test_actual_incomplete_or_skipped_patcher_reports_fail(self):
+        for count, skipped, expected in ((1, 1, 1), (21, 21, 21), (21, 1, 21),
+                                         (0, 0, 21), (1, 0, 21), (18, 0, 21),
+                                         (22, 0, 21)):
+            with self.subTest(count=count, skipped=skipped, expected=expected):
+                report = self.unittest_report(count, skipped=skipped)
+                self.assertEqual(report.returncode, 0)
+                self.assertEqual(gate.patcher_unittest_result(report, expected)["status"], "fail")
+        report = self.unittest_report(21, expected_failure=True)
+        self.assertEqual(report.returncode, 0)
+        self.assertEqual(gate.patcher_unittest_result(report, 21)["status"], "fail")
+
+    def test_patcher_report_rejects_truncation_and_ambiguity(self):
+        valid = self.unittest_report(21).stderr
+        for output in (valid[:-3], valid[1:], valid.replace("Ran 21 tests", "Ran 18 tests"),
+                       valid.replace("Ran 21 tests", "Ran 21 test"),
+                       valid + valid, valid + "OK\n", "prefix\n" + valid,
+                       valid.replace("OK\n", "OK (skipped=1)\n")):
+            with self.subTest(output=output):
+                self.assertEqual(gate.patcher_unittest_result(
+                    CompletedProcess([], 0, "", output), 21)["status"], "fail")
+        for code, stdout in ((1, ""), (0, valid)):
+            self.assertEqual(gate.patcher_unittest_result(
+                CompletedProcess([], code, stdout, valid), 21)["status"], "fail")
+
     def test_native_skip_is_not_pass(self):
         with patch.object(gate, "command", return_value=CompletedProcess([], 77, "SKIP\n", "")):
             result = gate.test_result("test", [], "3/3", env={}, cwd=self.root, native=True)

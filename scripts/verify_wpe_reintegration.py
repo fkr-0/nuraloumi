@@ -24,6 +24,12 @@ ARCHIVE_SHA = "f3284e19e47fcb5ac8c63c2e1c113dbd65b2423eb8a545f5b345707829004f56"
 HARNESS_REV = "9242c42197bdd275aa59122a9cf7ddf876145244"
 BOOTSTRAP = "scripts/patch_wpe_egl_bootstrap.py"
 BOOTSTRAP_TEST = "scripts/test_patch_wpe_egl_bootstrap.py"
+# Exact immutable controls; new candidates must supply a reviewed count.
+PATCHER_TEST_COUNTS = {
+    "7640e0a9db633fc1f0aed4c6787cfe29550b7fc7": 18,
+    "4839e9291af09285dbe4403804125c00aecc8ec8": 21,
+    "8ea2a31e363b9a1dc174a4cec609b734f9fc7be9": 21,
+}
 PROFILE = "scripts/wpe-source-profile.sh"
 PRODUCER = "scripts/ci-build-nurabrowser-wpe-musl.sh"
 PATCH_DIR = "patches/wpewebkit-2.54.2"
@@ -215,6 +221,36 @@ def test_result(name, args, expected, *, env, cwd, native=False):
 
 
 
+def expected_patcher_tests(candidate, supplied=None):
+    pinned = PATCHER_TEST_COUNTS.get(candidate)
+    if supplied is not None:
+        require(type(supplied) is int and supplied > 0,
+                "expected patcher test count must be a positive integer")
+        require(pinned is None or supplied == pinned,
+                "expected patcher test count disagrees with pinned candidate")
+    expected = pinned if pinned is not None else supplied
+    require(expected is not None, "unknown candidate: --expected-patcher-tests required")
+    return expected
+
+
+def patcher_unittest_result(result, expected):
+    # Default unittest text runner writes its report to stderr. Accept only
+    # a complete, unambiguous report: one success dot per executed test,
+    # exact count, timing, and bare OK. Skips, expected failures, duplicate
+    # reports, extra stdout, and truncated reports are not qualification.
+    require(type(expected) is int and expected > 0, "invalid expected test count")
+    report = re.fullmatch(
+        r"(\.+)\n-{70}\nRan ([1-9][0-9]*) (test|tests) in [0-9]+\.[0-9]+s\n\nOK\n",
+        result.stderr,
+    )
+    passed = (result.returncode == 0 and not result.stdout and report is not None
+              and len(report[1]) == expected and report[2] == str(expected)
+              and report[3] == ("test" if expected == 1 else "tests"))
+    return {"name": "patcher-unittests", "status": "pass" if passed else "fail",
+            "exit": result.returncode, "expected": f"{expected}/{expected}",
+            "output": result.stdout + result.stderr}
+
+
 def gpu_process_control(base, work, env):
     """Independent review's exact GPUProcess body test; simulated factories."""
     source = (base / GPU_PROCESS).read_text()
@@ -300,9 +336,10 @@ int main(){
             "output": "\n".join(m["output"] for m in modes)}
 
 
-def verify(repo, candidate, archive, native=False):
+def verify(repo, candidate, archive, native=False, *, expected_tests=None):
     require(sha(archive) == ARCHIVE_SHA, "wrong upstream archive SHA256")
     candidate = resolve(repo, candidate)
+    expected_tests = expected_patcher_tests(candidate, expected_tests)
     harness_revision = resolve(repo, HARNESS_REV)
     require(harness_revision == HARNESS_REV, "wrong harness revision")
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
@@ -335,9 +372,7 @@ def verify(repo, candidate, archive, native=False):
         tests = []
         unit = command([py, "-m", "unittest", "discover", "-s", inputs / "scripts",
                         "-p", Path(BOOTSTRAP_TEST).name], env=env, cwd=work)
-        tests.append({"name": "patcher-unittests",
-                      "status": "pass" if unit.returncode == 0 and re.search(r"Ran [1-9][0-9]* tests?", unit.stderr) else "fail",
-                      "exit": unit.returncode, "output": unit.stdout + unit.stderr})
+        tests.append(patcher_unittest_result(unit, expected_tests))
         require("jitEnabledByDefault() { return isAddress64Bit(); }" in (base / OPTIONS).read_text(),
                 "unexpected pristine runtime JIT default")
         # A late source drift must fail before any file is modified.
@@ -397,11 +432,14 @@ def main():
     parser.add_argument("--repo", type=Path, default=Path.cwd())
     parser.add_argument("--candidate", required=True, help="Local Git commit or ref")
     parser.add_argument("--archive", required=True, type=Path)
+    parser.add_argument("--expected-patcher-tests", type=int,
+                        help="Reviewed exact test count; required for unpinned candidates")
     parser.add_argument("--native-software", action="store_true",
                         help="Also execute explicitly isolated Mesa/GstGL controls")
     args = parser.parse_args()
     try:
-        result = verify(args.repo.resolve(), args.candidate, args.archive.resolve(), args.native_software)
+        result = verify(args.repo.resolve(), args.candidate, args.archive.resolve(),
+                        args.native_software, expected_tests=args.expected_patcher_tests)
     except (ValueError, OSError, subprocess.SubprocessError, tarfile.TarError) as error:
         print(json.dumps({"qualification": "FAILED", "error": str(error)}, indent=2))
         return 1
