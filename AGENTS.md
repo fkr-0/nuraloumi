@@ -1,6 +1,10 @@
 # NuraLoumi agent guide
 
-NuraLoumi is a low-resource touch shell/menu suite for the ASUS Eee Pad Slider SL101 ("Nura", Tegra20/ARMv7).
+NuraLoumi is an independent low-resource, Wayland-native touch shell/menu suite with browser and player components. The ASUS Eee Pad Slider SL101 ("Nura", Tegra20/ARMv7) is a demanding reference platform, not a mandatory application dependency.
+
+## Permanent platform boundary
+
+Read `docs/architecture/PLATFORM-BOUNDARY.md`. The owner-approved end state has exactly two maintained projects: this hardware-independent application suite and `sl101_linux` for board support, private platform runtimes, release composition, deployment and hardware qualification. `sl101-integration` is temporary and must disappear from the active portfolio after a verified handoff. No new required dependency on SL101, its source tree, producer artifacts, private infrastructure or the temporary integration repository. Detect runtime capabilities through standard interfaces; CPU/ABI variants and explicit optional platform profiles are allowed. A generic x86-64 build and application tests without SL101 artifacts are a required boundary check for new shared build/application changes; do not claim this gate exists in CI until implemented and exercised. Preserve ARMv7 non-NEON and software-rendering support. SL101-specific producer/workflow compatibility may remain temporarily until independently verified platform-side replacement; do not silently break existing consumers.
 
 ## Owner privacy and local-only development policy
 
