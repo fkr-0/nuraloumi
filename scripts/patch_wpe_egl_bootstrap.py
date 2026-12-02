@@ -33,7 +33,13 @@ GBM_FINAL_NEW = '''    auto display = std::unique_ptr<PlatformDisplayGBM>(new Pl
     WTFLogAlways("GBM EGL display has no usable hardware GLES2 sharing context");
     return nullptr;
 '''
-GL_CONFIG_OLD = '''    EGLint numberConfigsReturned;
+GL_CONFIG_OLD = '''    EGLint count;
+    if (!eglChooseConfig(display, attributeList, nullptr, 0, &count)) {
+        RELEASE_LOG_INFO(Compositing, "Cannot get count of available EGL configurations: %s.", lastErrorString());
+        return false;
+    }
+
+    EGLint numberConfigsReturned;
     Vector<EGLConfig> configs(count);
     if (!eglChooseConfig(display, attributeList, reinterpret_cast<EGLConfig*>(configs.mutableSpan().data()), count, &numberConfigsReturned) || !numberConfigsReturned) {
         RELEASE_LOG_INFO(Compositing, "Cannot get available EGL configurations: %s.", lastErrorString());
@@ -50,9 +56,15 @@ GL_CONFIG_OLD = '''    EGLint numberConfigsReturned;
             && blueSize == rgbaSize[2] && alphaSize == rgbaSize[3];
     });
 '''
-GL_CONFIG_NEW = '''    EGLint numberConfigsReturned = 0;
+GL_CONFIG_NEW = '''    EGLint count = 0;
+    if (!eglChooseConfig(display, attributeList, nullptr, 0, &count) || count <= 0) {
+        RELEASE_LOG_INFO(Compositing, "Cannot get count of available EGL configurations: %s.", lastErrorString());
+        return false;
+    }
+
+    EGLint numberConfigsReturned = 0;
     Vector<EGLConfig> configs(count);
-    if (!eglChooseConfig(display, attributeList, reinterpret_cast<EGLConfig*>(configs.mutableSpan().data()), count, &numberConfigsReturned) || !numberConfigsReturned) {
+    if (!eglChooseConfig(display, attributeList, reinterpret_cast<EGLConfig*>(configs.mutableSpan().data()), count, &numberConfigsReturned) || numberConfigsReturned <= 0 || numberConfigsReturned > count) {
         RELEASE_LOG_INFO(Compositing, "Cannot get available EGL configurations: %s.", lastErrorString());
         return false;
     }
@@ -154,7 +166,7 @@ WPE_WAYLAND_FEEDBACK_NEW = '''    [](void* data, struct zwp_linux_dmabuf_feedbac
     {
         // The protocol carries exactly one dev_t; reject malformed feedback
         // before reading outside the Wayland array or selecting a DRM device.
-        if (!device || device->size != sizeof(dev_t))
+        if (!device || device->size != sizeof(dev_t) || !device->data)
             return;
         dev_t deviceID;
         memcpy(&deviceID, device->data, sizeof(dev_t));
@@ -173,15 +185,23 @@ GST_PLATFORM_OLD = '''    m_gstGLContext = adoptGRef(gst_gl_context_new_wrapped(
     GST_DEBUG("Created GL context %" GST_PTR_FORMAT, m_gstGLContext.get());
     return m_gstGLContext.get();
 '''
-GST_PLATFORM_NEW = '''    {
+GST_PLATFORM_NEW = '''    if (!context->platformContext())
+        return nullptr;
+
+    // Activation of a wrapped context updates GStreamer thread-local state.
+    // Do not replace an already active GStreamer context on this thread.
+    if (gst_gl_context_get_current())
+        return nullptr;
+
+    GRefPtr<GstGLContext> wrapped;
+    {
         GLContext::ScopedGLContextCurrent scopedCurrent(*context);
-        // Wrapped GstGLContext assumes its native EGL context is already current.
-        if (eglGetCurrentContext() != context->platformContext()) {
+        if (eglGetCurrentContext() != context->platformContext() || eglGetCurrentDisplay() != eglDisplay()) {
             GST_ERROR("Could not make native EGL sharing context current");
             return nullptr;
         }
 
-        auto wrapped = adoptGRef(gst_gl_context_new_wrapped(gstDisplay, reinterpret_cast<guintptr>(context->platformContext()), GST_GL_PLATFORM_EGL, GST_GL_API_GLES2));
+        wrapped = adoptGRef(gst_gl_context_new_wrapped(gstDisplay, reinterpret_cast<guintptr>(context->platformContext()), GST_GL_PLATFORM_EGL, GST_GL_API_GLES2));
         if (!wrapped || !gst_gl_context_activate(wrapped.get(), TRUE)) {
             GST_ERROR("Could not activate wrapped GStreamer EGL context");
             return nullptr;
@@ -189,13 +209,18 @@ GST_PLATFORM_NEW = '''    {
 
         GUniqueOutPtr<GError> error;
         bool valid = gst_gl_context_fill_info(wrapped.get(), &error.outPtr());
-        gst_gl_context_activate(wrapped.get(), FALSE);
+        bool deactivated = gst_gl_context_activate(wrapped.get(), FALSE);
         if (!valid) {
-            GST_ERROR("Failed to validate GStreamer EGL context: %s", error.get() ? error->message : "no error detail");
+            GST_ERROR("Failed to fill in GStreamer context: %s", error.get() ? error->message : "no error detail");
             return nullptr;
         }
-        m_gstGLContext = WTF::move(wrapped);
+        if (!deactivated) {
+            GST_ERROR("Could not deactivate wrapped GStreamer EGL context");
+            return nullptr;
+        }
     }
+
+    m_gstGLContext = WTF::move(wrapped);
     GST_DEBUG("Created GL context %" GST_PTR_FORMAT, m_gstGLContext.get());
     return m_gstGLContext.get();
 '''
@@ -205,7 +230,11 @@ GST_EGL_INCLUDE_OLD = '''#include "GLContext.h"
 '''
 GST_EGL_INCLUDE_NEW = '''#include "GLContext.h"
 #include "GStreamerCommon.h"
+#if USE(LIBEPOXY)
 #include <epoxy/egl.h>
+#else
+#include <EGL/egl.h>
+#endif
 #define GST_USE_UNSTABLE_API
 '''
 GL_CONTEXT_SOURCE = Path("Source/WebCore/platform/graphics/egl/GLContext.cpp")
@@ -311,12 +340,28 @@ GBM_NEW = '''    if (!glDisplay) {
 '''
 GBM_EXTENSION_OLD = '''    if (!GLContext::isExtensionSupported(extensions, "EGL_KHR_platform_gbm"))
         return nullptr;
+
+    RefPtr<GLDisplay> glDisplay;
+    if (GLContext::isExtensionSupported(extensions, "EGL_EXT_platform_base"))
+        glDisplay = GLDisplay::create(eglGetPlatformDisplayEXT(EGL_PLATFORM_GBM_KHR, device, nullptr));
+    else if (GLContext::isExtensionSupported(extensions, "EGL_KHR_platform_base"))
+        glDisplay = GLDisplay::create(eglGetPlatformDisplay(EGL_PLATFORM_GBM_KHR, device, nullptr));
+
 '''
-GBM_EXTENSION_NEW = '''    // Mesa's GBM extension predates EGL_KHR_platform_gbm; both use
-    // EGL_PLATFORM_GBM_KHR (0x31D7) for eglGetPlatformDisplay.
-    if (!GLContext::isExtensionSupported(extensions, "EGL_KHR_platform_gbm")
-        && !GLContext::isExtensionSupported(extensions, "EGL_MESA_platform_gbm"))
+GBM_EXTENSION_NEW = '''    RefPtr<GLDisplay> glDisplay;
+    if (GLContext::isExtensionSupported(extensions, "EGL_MESA_platform_gbm") && GLContext::isExtensionSupported(extensions, "EGL_EXT_platform_base")) {
+        auto getPlatformDisplay = reinterpret_cast<PFNEGLGETPLATFORMDISPLAYEXTPROC>(eglGetProcAddress("eglGetPlatformDisplayEXT"));
+        if (getPlatformDisplay)
+            glDisplay = GLDisplay::create(getPlatformDisplay(EGL_PLATFORM_GBM_MESA, device, nullptr));
+    } else if (GLContext::isExtensionSupported(extensions, "EGL_KHR_platform_gbm")) {
+        // EGL_KHR_platform_gbm requires EGL 1.5. Resolve the core entry point without
+        // relying on libepoxy to determine the version of a not-yet-current display.
+        auto getPlatformDisplay = reinterpret_cast<PFNEGLGETPLATFORMDISPLAYPROC>(eglGetProcAddress("eglGetPlatformDisplay"));
+        if (getPlatformDisplay)
+            glDisplay = GLDisplay::create(getPlatformDisplay(EGL_PLATFORM_GBM_KHR, device, nullptr));
+    } else
         return nullptr;
+
 '''
 WEBPROCESS_SOURCE = Path("Source/WebKit/WebProcess/glib/WebProcessGLib.cpp")
 WEBPROCESS_OLD = '''                PlatformDisplay::setSharedDisplay(PlatformDisplayGBM::create(device->device()));
@@ -351,6 +396,21 @@ DRM_MANAGER_NEW = '''        if (!m_mainDevice.device.renderNode.isNull()) {
 '''
 
 
+GPU_PROCESS_SOURCE = Path("Source/WebKit/GPUProcess/glib/GPUProcessGLib.cpp")
+GPU_PROCESS_OLD = '''        WebCore::PlatformDisplay::setSharedDisplay(WebCore::PlatformDisplayGBM::create(device->device()));
+        return;
+'''
+GPU_PROCESS_NEW = '''        if (auto display = WebCore::PlatformDisplayGBM::create(device->device())) {
+            WebCore::PlatformDisplay::setSharedDisplay(WTF::move(display));
+            return;
+        }
+'''
+EXTENSION_TOKEN_OLD = r'''        if (extensionListPtr[extensionLen] == ' ' || extensionListPtr[extensionLen] == '\0')
+'''
+EXTENSION_TOKEN_NEW = r'''        if ((extensionListPtr == extensionList || extensionListPtr[-1] == ' ') && (extensionListPtr[extensionLen] == ' ' || extensionListPtr[extensionLen] == '\0'))
+'''
+
+
 def apply(root: Path) -> bool:
     replacements = {}
     for source, old, new in ((SOURCE, OLD, NEW),
@@ -358,9 +418,11 @@ def apply(root: Path) -> bool:
                              (GBM_SOURCE, GBM_EXTENSION_OLD, GBM_EXTENSION_NEW),
                              (GBM_SOURCE, GBM_FINAL_OLD, GBM_FINAL_NEW),
                              (WEBPROCESS_SOURCE, WEBPROCESS_OLD, WEBPROCESS_NEW),
+                             (GPU_PROCESS_SOURCE, GPU_PROCESS_OLD, GPU_PROCESS_NEW),
                              (DRM_MANAGER_SOURCE, DRM_MANAGER_OLD, DRM_MANAGER_NEW),
                              (GL_CONTEXT_SOURCE, GL_CONTEXT_OLD, GL_CONTEXT_NEW),
                              (GL_CONTEXT_SOURCE, GL_CONFIG_OLD, GL_CONFIG_NEW),
+                             (GL_CONTEXT_SOURCE, EXTENSION_TOKEN_OLD, EXTENSION_TOKEN_NEW),
                              (GL_DISPLAY_SOURCE, GL_DISPLAY_OLD, GL_DISPLAY_NEW),
                              (GL_DISPLAY_SOURCE, GL_SOFTWARE_NAME_OLD, GL_SOFTWARE_NAME_NEW),
                              (GL_DISPLAY_SOURCE, GL_SOFTWARE_DEVICE_OLD, GL_SOFTWARE_DEVICE_NEW),

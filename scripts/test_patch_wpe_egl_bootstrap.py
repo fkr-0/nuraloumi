@@ -26,7 +26,9 @@ from patch_wpe_egl_bootstrap import (NEW, OLD, SOURCE, GBM_SOURCE, GBM_OLD,
                                      GL_SOFTWARE_CONTEXT_NEW, WPE_WAYLAND_SOURCE,
                                      WPE_WAYLAND_FEEDBACK_OLD,
                                      WPE_WAYLAND_FEEDBACK_NEW, GBM_FINAL_OLD,
-                                     GBM_FINAL_NEW, apply)
+                                     GBM_FINAL_NEW, GPU_PROCESS_SOURCE, GPU_PROCESS_OLD,
+                                     GPU_PROCESS_NEW, EXTENSION_TOKEN_OLD,
+                                     EXTENSION_TOKEN_NEW, apply)
 
 
 class EGLBootstrapTest(unittest.TestCase):
@@ -38,8 +40,9 @@ class EGLBootstrapTest(unittest.TestCase):
         self.source.parent.mkdir(parents=True)
         for source, content in ((GBM_SOURCE, GBM_OLD + GBM_EXTENSION_OLD + GBM_FINAL_OLD),
                                 (WEBPROCESS_SOURCE, WEBPROCESS_OLD),
+                                (GPU_PROCESS_SOURCE, GPU_PROCESS_OLD),
                                 (DRM_MANAGER_SOURCE, DRM_MANAGER_OLD),
-                                (GL_CONTEXT_SOURCE, GL_CONTEXT_OLD + GL_CONFIG_OLD),
+                                (GL_CONTEXT_SOURCE, GL_CONTEXT_OLD + GL_CONFIG_OLD + EXTENSION_TOKEN_OLD),
                                 (GL_DISPLAY_SOURCE, GL_DISPLAY_OLD + GL_SOFTWARE_NAME_OLD + GL_SOFTWARE_DEVICE_OLD + GL_SOFTWARE_CONTEXT_OLD),
                                 (GL_DISPLAY_HEADER_SOURCE, GL_DISPLAY_HEADER_OLD),
                                 (WPE_WAYLAND_SOURCE, WPE_WAYLAND_FEEDBACK_OLD),
@@ -132,6 +135,9 @@ class EGLBootstrapTest(unittest.TestCase):
         apply(self.root)
         self.assertIn(GBM_EXTENSION_NEW, gbm.read_text())
         self.assertNotIn(GBM_EXTENSION_OLD, gbm.read_text())
+        self.assertIn('eglGetProcAddress("eglGetPlatformDisplayEXT")', gbm.read_text())
+        self.assertIn('eglGetProcAddress("eglGetPlatformDisplay")', gbm.read_text())
+        self.assertNotIn('"EGL_KHR_platform_base"', gbm.read_text())
 
     def test_invalid_wrapped_gstreamer_context_is_not_published(self):
         self.source.write_text(OLD)
@@ -142,6 +148,10 @@ class EGLBootstrapTest(unittest.TestCase):
         self.assertIn(GST_PLATFORM_NEW, patched)
         self.assertIn(GST_EGL_INCLUDE_NEW, patched)
         self.assertIn("eglGetCurrentContext() != context->platformContext()", patched)
+        self.assertIn("eglGetCurrentDisplay() != eglDisplay()", patched)
+        self.assertIn("gst_gl_context_get_current()", patched)
+        self.assertIn("if (!deactivated)", patched)
+        self.assertIn("#if USE(LIBEPOXY)", patched)
         self.assertIn('error.get() ? error->message : "no error detail"', patched)
         self.assertNotIn(GST_PLATFORM_OLD, patched)
 
@@ -163,6 +173,8 @@ class EGLBootstrapTest(unittest.TestCase):
         apply(self.root)
         patched = context.read_text()
         self.assertIn(GL_CONFIG_NEW, patched)
+        self.assertIn("count <= 0", patched)
+        self.assertIn("numberConfigsReturned <= 0 || numberConfigsReturned > count", patched)
         self.assertIn("configs.shrink(numberConfigsReturned);", patched)
         self.assertIn("if (!eglGetConfigAttrib(display, value, EGL_RED_SIZE", patched)
 
@@ -200,6 +212,30 @@ class EGLBootstrapTest(unittest.TestCase):
         apply(self.root)
         self.assertIn(WPE_WAYLAND_FEEDBACK_NEW, wayland.read_text())
         self.assertNotIn(WPE_WAYLAND_FEEDBACK_OLD, wayland.read_text())
+        self.assertIn('|| !device->data', wayland.read_text())
+
+    def test_gpu_process_never_installs_null_display(self):
+        self.source.write_text(OLD)
+        self.assertTrue(apply(self.root))
+        gpu = (self.root / GPU_PROCESS_SOURCE).read_text()
+        self.assertIn(GPU_PROCESS_NEW, gpu)
+        self.assertNotIn(GPU_PROCESS_OLD, gpu)
+        self.assertFalse(apply(self.root))
+
+    def test_extension_matching_checks_both_token_boundaries(self):
+        self.source.write_text(OLD)
+        self.assertTrue(apply(self.root))
+        context = (self.root / GL_CONTEXT_SOURCE).read_text()
+        self.assertIn(EXTENSION_TOKEN_NEW, context)
+        self.assertNotIn(EXTENSION_TOKEN_OLD, context)
+
+    def test_new_gpu_process_source_drift_does_not_partially_patch(self):
+        self.source.write_text(OLD)
+        (self.root / GPU_PROCESS_SOURCE).write_text("unexpected source")
+        before = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        with self.assertRaisesRegex(ValueError, "unexpected WPE"):
+            apply(self.root)
+        self.assertEqual(before, {p: p.read_bytes() for p in before})
 
     def test_gbm_source_drift_leaves_all_files_untouched(self):
         self.source.write_text(OLD)
