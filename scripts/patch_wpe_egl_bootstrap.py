@@ -6,6 +6,7 @@ surfaceless eglInitialize must not abort before another platform can be tried.
 """
 
 import argparse
+import hashlib
 from pathlib import Path
 
 
@@ -20,17 +21,35 @@ GBM_FINAL_OLD = '''    return std::unique_ptr<PlatformDisplayGBM>(new PlatformDi
 GBM_FINAL_NEW = '''    auto display = std::unique_ptr<PlatformDisplayGBM>(new PlatformDisplayGBM(glDisplay.releaseNonNull(), device));
     if (auto* context = display->sharingGLContext()) {
         GLContext::ScopedGLContextCurrent scopedCurrent(*context);
-        // A GLContext pointer alone does not prove the GBM EGL binding.
-        if (GLContext::current() == context
+        if (context->platformContext() != EGL_NO_CONTEXT
+            && display->glDisplay().eglDisplay() != EGL_NO_DISPLAY
+            && GLContext::current() == context
             && eglGetCurrentContext() == context->platformContext()
             && eglGetCurrentDisplay() == display->glDisplay().eglDisplay()) {
 #if USE(LIBEPOXY)
-            if (!display->glDisplay().isSoftwareRendered())
-#endif
+            // Device metadata can describe the GPU even when this particular
+            // context renders in software. Require a current-context identity.
+            const auto* renderer = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+            if (!renderer || !*renderer || !std::strcmp(renderer, "unknown") || !std::strcmp(renderer, "Unknown"))
+                WTFLogAlways("GBM EGL sharing context renderer identity is unknown");
+            else if (std::strstr(renderer, "llvmpipe") || std::strstr(renderer, "softpipe")
+                || std::strstr(renderer, "swrast") || std::strstr(renderer, "SwiftShader")
+                || std::strstr(renderer, "Software Rasterizer") || display->glDisplay().isSoftwareRendered())
+                WTFLogAlways("GBM EGL sharing context is software-rendered");
+            else
                 return display;
-        }
+#else
+            WTFLogAlways("GBM EGL sharing context renderer identity cannot be verified");
+#endif
+        } else
+            WTFLogAlways("GBM EGL sharing context is not current on its native display");
     }
-    WTFLogAlways("GBM EGL display has no usable hardware GLES2 sharing context");
+    // This candidate was never published. GLDisplay's destructor does not
+    // terminate EGL; release the sharing context before terminating the display.
+    // The DRMDeviceManager still owns the borrowed gbm_device.
+    display->clearGLContexts();
+    display->glDisplay().terminate();
+    WTFLogAlways("GBM EGL display has no validated hardware sharing-context candidate; trying next platform");
     return nullptr;
 '''
 GL_CONFIG_OLD = '''    EGLint count;
@@ -267,60 +286,6 @@ GL_CONTEXT_NEW = '''#if USE(GBM)
 
     RELEASE_LOG_INFO(Compositing, "Could not create platform context: %s. Using Pbuffer as fallback.", lastErrorString());
 '''
-DRM_NO_EGL_OLD = '''        auto eglDisplay = currentEGLDisplay();
-        if (eglDisplay == EGL_NO_DISPLAY)
-            return;
-
-        if (auto device = eglDisplayDevice(eglDisplay)) {
-'''
-DRM_NO_EGL_NEW = '''        auto eglDisplay = currentEGLDisplay();
-        // Failure to acquire the UI process EGL display must not prevent
-        // independent DRM enumeration for the WebProcess GBM display.
-        if (auto device = eglDisplay != EGL_NO_DISPLAY ? eglDisplayDevice(eglDisplay) : nullptr) {
-'''
-DRM_NULL_RENDER_OLD = '''                // If we can get the render node from EGL we should use that even if it's nullptr (which is the case
-                // with software rasterization). Then, we try to get the primary node using EGL first and DRM as fallback..
-                mainDevice->renderNode = WTF::move(*renderNode);
-                if (!mainDevice->renderNode.isNull()) {
-                    auto primaryNode = drmPrimaryNodeDevice(device);
-                    if (primaryNode && !primaryNode->isNull())
-                        mainDevice->primaryNode = WTF::move(*primaryNode);
-                    else
-                        mainDevice->primaryNode = drmPrimaryNodeDeviceForRenderNodeDevice(mainDevice->renderNode);
-                }
-                return;
-'''
-DRM_NULL_RENDER_NEW = '''                // A null render node may mean software rasterization OR a
-                // primary-only DRM device. Retain a valid primary-node path.
-                mainDevice->renderNode = WTF::move(*renderNode);
-                auto primaryNode = drmPrimaryNodeDevice(device);
-                if (primaryNode && !primaryNode->isNull())
-                    mainDevice->primaryNode = WTF::move(*primaryNode);
-                else if (!mainDevice->renderNode.isNull())
-                    mainDevice->primaryNode = drmPrimaryNodeDeviceForRenderNodeDevice(mainDevice->renderNode);
-                return;
-'''
-
-DRM_MAIN_SOURCE = Path("Source/WebKit/UIProcess/glib/DRMMainDevice.cpp")
-DRM_MAIN_OLD = '''        if (!(drmDevice->available_nodes & (1 << DRM_NODE_RENDER)))
-            return true;
-
-        device = { CString(drmDevice->nodes[DRM_NODE_PRIMARY]), CString(drmDevice->nodes[DRM_NODE_RENDER]) };
-        return false;
-'''
-DRM_MAIN_NEW = '''        // Primary-only DRM devices can still provide a working GBM display.
-        if (!(drmDevice->available_nodes & (1 << DRM_NODE_PRIMARY)))
-            return true;
-
-        CString primaryNode(drmDevice->nodes[DRM_NODE_PRIMARY]);
-        CString renderNode;
-        bool hasRenderNode = drmDevice->available_nodes & (1 << DRM_NODE_RENDER);
-        if (hasRenderNode)
-            renderNode = CString(drmDevice->nodes[DRM_NODE_RENDER]);
-        device = { WTF::move(primaryNode), WTF::move(renderNode) };
-        // Prefer a render node when one is present; retain primary-only as fallback.
-        return !hasRenderNode;
-'''
 NEW = '''    if (!glDisplay) {
         WTFLogAlways("Surfaceless EGL display initialization failed: %s; returning to platform selection", GLContext::lastErrorString());
         return nullptr;
@@ -348,7 +313,13 @@ GBM_EXTENSION_OLD = '''    if (!GLContext::isExtensionSupported(extensions, "EGL
         glDisplay = GLDisplay::create(eglGetPlatformDisplay(EGL_PLATFORM_GBM_KHR, device, nullptr));
 
 '''
-GBM_EXTENSION_NEW = '''    RefPtr<GLDisplay> glDisplay;
+GBM_EXTENSION_NEW = '''    // Reject even stale/native-unverified or ANGLE TLS bindings before owning EGL.
+    if (eglGetCurrentContext() != EGL_NO_CONTEXT || GLContext::currentContext()) {
+        WTFLogAlways("Cannot validate a GBM startup display with an existing GL context");
+        return nullptr;
+    }
+
+    RefPtr<GLDisplay> glDisplay;
     if (GLContext::isExtensionSupported(extensions, "EGL_MESA_platform_gbm") && GLContext::isExtensionSupported(extensions, "EGL_EXT_platform_base")) {
         auto getPlatformDisplay = reinterpret_cast<PFNEGLGETPLATFORMDISPLAYEXTPROC>(eglGetProcAddress("eglGetPlatformDisplayEXT"));
         if (getPlatformDisplay)
@@ -375,8 +346,167 @@ WEBPROCESS_NEW = '''                if (auto display = PlatformDisplayGBM::creat
                     WTFLogAlways("GBM EGL display has no GLES2 sharing context; trying next platform");
                 }
 '''
-DRM_MANAGER_SOURCE = Path("Source/WebCore/platform/graphics/gbm/DRMDeviceManager.cpp")
-DRM_MANAGER_OLD = '''        if (m_mainDevice.gbmRenderNode)
+# DRM policy: exact release-source guards; unrelated bootstrap guards remain unchanged.
+DRM_POLICY_REPLACEMENTS = (
+    (Path("Source/WebCore/platform/graphics/gbm/DRMDevice.h"),
+     r'''namespace WebCore {
+
+struct DRMDevice {
+    bool isNull() const
+    {
+        return primaryNode.isNull();
+    }
+
+    bool operator==(const DRMDevice&) const = default;
+
+    CString primaryNode;
+''',
+     r'''namespace WebCore {
+
+struct DRMDevice {
+    bool isNull() const
+    {
+        return primaryNode.isNull() && renderNode.isNull();
+    }
+
+    bool operator==(const DRMDevice&) const = default;
+
+    CString primaryNode;
+'''),
+    (Path("Source/WebCore/platform/graphics/gbm/GBMDevice.h"),
+     r'''
+namespace WebCore {
+
+class GBMDevice final : public ThreadSafeRefCounted<GBMDevice, WTF::DestructionThread::Main> {
+public:
+    static RefPtr<GBMDevice> create(const CString&);
+    ~GBMDevice();
+
+    struct gbm_device* device() const { return m_device; }
+
+private:
+''',
+     r'''
+namespace WebCore {
+
+class GBMDevice final : public ThreadSafeRefCounted<GBMDevice, WTF::DestructionThread::Main> {
+public:
+    enum class CreationFailure { None, MissingNode, PermissionDenied, Unsupported, Other };
+    static RefPtr<GBMDevice> create(const CString&);
+    static RefPtr<GBMDevice> create(const CString&, CreationFailure*);
+    ~GBMDevice();
+
+    struct gbm_device* device() const { return m_device; }
+
+private:
+'''),
+    (Path("Source/WebCore/platform/graphics/gbm/GBMDevice.cpp"),
+     r'''
+#include "config.h"
+#include "GBMDevice.h"
+
+#if USE(GBM)
+#include <fcntl.h>
+#include <gbm.h>
+#include <unistd.h>
+#include <wtf/SafeStrerror.h>
+#include <wtf/StdLibExtras.h>
+''',
+     r'''
+#include "config.h"
+#include "GBMDevice.h"
+
+#if USE(GBM)
+#include <cerrno>
+#include <fcntl.h>
+#include <gbm.h>
+#include <unistd.h>
+#include <wtf/SafeStrerror.h>
+#include <wtf/StdLibExtras.h>
+'''),
+    (Path("Source/WebCore/platform/graphics/gbm/GBMDevice.cpp"),
+     r'''
+namespace WebCore {
+
+RefPtr<GBMDevice> GBMDevice::create(const CString& filename)
+{
+    RELEASE_ASSERT(isMainThread());
+    auto fd = UnixFileDescriptor { open(filename.data(), O_RDWR | O_CLOEXEC), UnixFileDescriptor::Adopt };
+    if (!fd) {
+        WTFLogAlways("Failed to open DRM node %s: %s", filename.data(), safeStrerror(errno).data());
+        return nullptr;
+    }
+    auto* device = gbm_create_device(fd.value());
+    if (!device) {
+        WTFLogAlways("Failed to create GBM device for DRM node: %s: %s", filename.data(), safeStrerror(errno).data());
+        return nullptr;
+    }
+    return adoptRef(*new GBMDevice(WTF::move(fd), device));
+}
+
+''',
+     r'''
+namespace WebCore {
+
+RefPtr<GBMDevice> GBMDevice::create(const CString& filename)
+{
+    return create(filename, nullptr);
+}
+
+RefPtr<GBMDevice> GBMDevice::create(const CString& filename, CreationFailure* failure)
+{
+    RELEASE_ASSERT(isMainThread());
+    auto setFailure = [failure](CreationFailure value) {
+        if (failure)
+            *failure = value;
+    };
+    setFailure(CreationFailure::None);
+    if (filename.isNull()) {
+        setFailure(CreationFailure::MissingNode);
+        return nullptr;
+    }
+
+    int rawFD = open(filename.data(), O_RDWR | O_CLOEXEC);
+    int openError = errno;
+    auto fd = UnixFileDescriptor { rawFD, UnixFileDescriptor::Adopt };
+    if (!fd) {
+        if (openError == EACCES || openError == EPERM)
+            setFailure(CreationFailure::PermissionDenied);
+        else if (openError == ENOENT || openError == ENODEV || openError == ENXIO)
+            setFailure(CreationFailure::MissingNode);
+        else
+            setFailure(CreationFailure::Other);
+        WTFLogAlways("Failed to open DRM node %s: %s", filename.data(), safeStrerror(openError).data());
+        return nullptr;
+    }
+
+    // GBM does not guarantee a useful errno on every failure. An unset or
+    // ambiguous error is not evidence that trying a primary node is safe.
+    errno = 0;
+    auto* device = gbm_create_device(fd.value());
+    int gbmError = errno;
+    if (!device) {
+        if (gbmError == EACCES || gbmError == EPERM)
+            setFailure(CreationFailure::PermissionDenied);
+        else if (gbmError == ENODEV || gbmError == ENXIO || gbmError == ENOSYS || gbmError == EOPNOTSUPP)
+            setFailure(CreationFailure::Unsupported);
+        else
+            setFailure(CreationFailure::Other);
+        WTFLogAlways("Failed to create GBM device for DRM node: %s: %s", filename.data(), safeStrerror(gbmError).data());
+        return nullptr;
+    }
+    return adoptRef(*new GBMDevice(WTF::move(fd), device));
+}
+
+'''),
+    (Path("Source/WebCore/platform/graphics/gbm/DRMDeviceManager.cpp"),
+     r'''{
+    RELEASE_ASSERT(m_mainDevice.isInitialized);
+    if (m_mainDevice.device.isNull())
+        return nullptr;
+
+    if (nodeType == NodeType::Render) {
+        if (m_mainDevice.gbmRenderNode)
             return *m_mainDevice.gbmRenderNode;
 
         if (!m_mainDevice.device.renderNode.isNull()) {
@@ -384,16 +514,378 @@ DRM_MANAGER_OLD = '''        if (m_mainDevice.gbmRenderNode)
             return *m_mainDevice.gbmRenderNode;
         }
         // Fallback to primary node.
-'''
-DRM_MANAGER_NEW = '''        if (!m_mainDevice.device.renderNode.isNull()) {
-            if (!m_mainDevice.gbmRenderNode)
-                m_mainDevice.gbmRenderNode = GBMDevice::create(m_mainDevice.device.renderNode);
-            if (*m_mainDevice.gbmRenderNode)
-                return *m_mainDevice.gbmRenderNode;
+    }
+
+    if (!m_mainDevice.gbmPrimaryNode)
+        m_mainDevice.gbmPrimaryNode = GBMDevice::create(m_mainDevice.device.primaryNode);
+    return *m_mainDevice.gbmPrimaryNode;
+}
+
+RefPtr<GBMDevice> DRMDeviceManager::gbmDevice(const DRMDevice& device, NodeType nodeType) const
+{
+    RELEASE_ASSERT(m_mainDevice.isInitialized);
+    if (device.primaryNode == m_mainDevice.device.primaryNode)
+        return mainGBMDevice(nodeType);
+
+    return GBMDevice::create(nodeType == NodeType::Render && !device.renderNode.isNull() ? device.renderNode : device.primaryNode);
+}
+
+} // namespace WebCore
+
+''',
+     r'''{
+    RELEASE_ASSERT(m_mainDevice.isInitialized);
+    if (m_mainDevice.device.isNull())
+        return nullptr;
+
+    if (nodeType == NodeType::Primary) {
+        if (!m_mainDevice.gbmPrimaryNode)
+            m_mainDevice.gbmPrimaryNode = GBMDevice::create(m_mainDevice.device.primaryNode);
+        return *m_mainDevice.gbmPrimaryNode;
+    }
+
+    // Cache the resolved render request, including a failed request or a
+    // successful same-device primary fallback. Never retry a denied node.
+    if (m_mainDevice.gbmRenderNode)
+        return *m_mainDevice.gbmRenderNode;
+
+    GBMDevice::CreationFailure failure = GBMDevice::CreationFailure::MissingNode;
+    RefPtr<GBMDevice> renderDevice;
+    if (!m_mainDevice.device.renderNode.isNull())
+        renderDevice = GBMDevice::create(m_mainDevice.device.renderNode, &failure);
+    if (!renderDevice && !m_mainDevice.device.primaryNode.isNull()
+        && (failure == GBMDevice::CreationFailure::MissingNode || failure == GBMDevice::CreationFailure::Unsupported))
+        renderDevice = mainGBMDevice(NodeType::Primary);
+
+    m_mainDevice.gbmRenderNode = renderDevice;
+    return renderDevice;
+}
+
+RefPtr<GBMDevice> DRMDeviceManager::gbmDevice(const DRMDevice& device, NodeType nodeType) const
+{
+    RELEASE_ASSERT(m_mainDevice.isInitialized);
+    if (device.isNull())
+        return nullptr;
+    if (device == m_mainDevice.device)
+        return mainGBMDevice(nodeType);
+
+    // One equal path does not make conflicting pairs the same GPU. In
+    // particular two null primary paths must not alias render-only GPUs.
+    const auto& main = m_mainDevice.device;
+    bool samePrimary = !device.primaryNode.isNull() && device.primaryNode == main.primaryNode;
+    bool sameRender = !device.renderNode.isNull() && device.renderNode == main.renderNode;
+    if (samePrimary && !device.renderNode.isNull() && !main.renderNode.isNull() && !sameRender)
+        return nullptr;
+    if (sameRender && !device.primaryNode.isNull() && !main.primaryNode.isNull() && !samePrimary)
+        return nullptr;
+
+    // Keep alternate-device lookup uncached and do not widen a selected
+    // alternate render-node failure to a primary-node open.
+    return GBMDevice::create(nodeType == NodeType::Render && !device.renderNode.isNull() ? device.renderNode : device.primaryNode);
+}
+
+} // namespace WebCore
+
+'''),
+    (Path("Source/WebKit/UIProcess/glib/DRMMainDevice.cpp"),
+     r'''#if USE(GBM)
+#include <WebCore/DRMDevice.h>
+#include <WebCore/GLContext.h>
+#include <WebCore/PlatformDisplay.h>
+#include <epoxy/egl.h>
+#include <mutex>
+#include <wtf/Function.h>
+#include <wtf/NeverDestroyed.h>
+
+#if PLATFORM(GTK)
+''',
+     r'''#if USE(GBM)
+#include <WebCore/DRMDevice.h>
+#include <WebCore/GLContext.h>
+#include <WebCore/PlatformDisplay.h>
+#include <epoxy/egl.h>
+#include <glib.h>
+#include <mutex>
+#include <wtf/Function.h>
+#include <wtf/NeverDestroyed.h>
+
+#if PLATFORM(GTK)
+'''),
+    (Path("Source/WebKit/UIProcess/glib/DRMMainDevice.cpp"),
+     r'''#include <xf86drm.h>
+#endif
+
+#ifndef EGL_DRM_RENDER_NODE_FILE_EXT
+#define EGL_DRM_RENDER_NODE_FILE_EXT 0x3377
+#endif
+
+namespace WebKit {
+
+#if USE(LIBDRM)
+''',
+     r'''#include <xf86drm.h>
+#endif
+
+#ifndef EGL_DRM_RENDER_NODE_FILE_EXT
+#define EGL_DRM_RENDER_NODE_FILE_EXT 0x3377
+#endif
+
+// Epoxy 1.5.10 does not yet define the device-type constants.
+#ifndef EGL_DEVICE_TYPE_EXT
+#define EGL_DEVICE_TYPE_EXT 0x3590
+#endif
+#ifndef EGL_DEVICE_TYPE_CPU_EXT
+#define EGL_DEVICE_TYPE_CPU_EXT 0x3594
+#endif
+
+namespace WebKit {
+
+#if USE(LIBDRM)
+'''),
+    (Path("Source/WebKit/UIProcess/glib/DRMMainDevice.cpp"),
+     r'''    drmFreeDevices(devices.data(), numDevices);
+}
+#endif
+
+IGNORE_CLANG_WARNINGS_BEGIN("unsafe-buffer-usage")
+static std::optional<std::pair<CString, CString>> drmFirstDeviceWithRenderNode()
+{
+#if USE(LIBDRM)
+    std::optional<std::pair<CString, CString>> device;
+    drmForeachDevice([&](drmDevice* drmDevice) {
+        if (!(drmDevice->available_nodes & (1 << DRM_NODE_RENDER)))
+            return true;
+
+        device = { CString(drmDevice->nodes[DRM_NODE_PRIMARY]), CString(drmDevice->nodes[DRM_NODE_RENDER]) };
+        return false;
+    });
+    return device;
+#else
+    return std::nullopt;
+#endif
+}
+''',
+     r'''    drmFreeDevices(devices.data(), numDevices);
+}
+#endif
+
+IGNORE_CLANG_WARNINGS_BEGIN("unsafe-buffer-usage")
+static std::optional<std::pair<CString, CString>> drmUniqueDevice()
+{
+#if USE(LIBDRM)
+    std::optional<std::pair<CString, CString>> device;
+    bool ambiguous = false;
+    drmForeachDevice([&](drmDevice* drmDevice) {
+        bool hasPrimaryNode = drmDevice->available_nodes & (1 << DRM_NODE_PRIMARY);
+        bool hasRenderNode = drmDevice->available_nodes & (1 << DRM_NODE_RENDER);
+        if (!hasPrimaryNode && !hasRenderNode)
+            return true;
+
+        CString primaryNode;
+        CString renderNode;
+        if (hasPrimaryNode)
+            primaryNode = CString(drmDevice->nodes[DRM_NODE_PRIMARY]);
+        if (hasRenderNode)
+            renderNode = CString(drmDevice->nodes[DRM_NODE_RENDER]);
+        // Without an explicit or EGL-selected device, there is no GPU
+        // affinity to justify choosing one of multiple DRM devices.
+        if (device) {
+            ambiguous = true;
+            return false;
         }
-        // Render node may exist but be inaccessible or reject GBM creation.
-        // Fall back to the primary node in those cases too.
-'''
+        device = { WTF::move(primaryNode), WTF::move(renderNode) };
+        return true;
+    });
+    if (ambiguous)
+        return std::nullopt;
+    return device;
+#else
+    return std::nullopt;
+#endif
+}
+'''),
+    (Path("Source/WebKit/UIProcess/glib/DRMMainDevice.cpp"),
+     r'''        if (!(device->available_nodes & (1 << DRM_NODE_RENDER)))
+            return true;
+
+        auto node = CString(device->nodes[DRM_NODE_RENDER]);
+        if (node == renderNode) {
+            primaryNode = CString(device->nodes[DRM_NODE_PRIMARY]);
+            return false;
+        }
+
+        return true;
+    });
+''',
+     r'''        if (!(device->available_nodes & (1 << DRM_NODE_RENDER)))
+            return true;
+
+        auto node = CString(device->nodes[DRM_NODE_RENDER]);
+        if (node == renderNode) {
+            if (device->available_nodes & (1 << DRM_NODE_PRIMARY))
+                primaryNode = CString(device->nodes[DRM_NODE_PRIMARY]);
+            return false;
+        }
+
+        return true;
+    });
+'''),
+    (Path("Source/WebKit/UIProcess/glib/DRMMainDevice.cpp"),
+     r'''            mainDevice->renderNode = CString(envDeviceFile);
+            mainDevice->primaryNode = drmPrimaryNodeDeviceForRenderNodeDevice(mainDevice->renderNode);
+            return;
+        }
+
+        auto eglDisplay = currentEGLDisplay();
+        if (eglDisplay == EGL_NO_DISPLAY)
+            return;
+
+        if (auto device = eglDisplayDevice(eglDisplay)) {
+            if (auto renderNode = drmRenderNodeDevice(device)) {
+                // If we can get the render node from EGL we should use that even if it's nullptr (which is the case
+                // with software rasterization). Then, we try to get the primary node using EGL first and DRM as fallback..
+                mainDevice->renderNode = WTF::move(*renderNode);
+                if (!mainDevice->renderNode.isNull()) {
+                    auto primaryNode = drmPrimaryNodeDevice(device);
+                    if (primaryNode && !primaryNode->isNull())
+                        mainDevice->primaryNode = WTF::move(*primaryNode);
+                    else
+                        mainDevice->primaryNode = drmPrimaryNodeDeviceForRenderNodeDevice(mainDevice->renderNode);
+                }
+                return;
+            }
+
+            // If EGL device doesn't support querying the render node, try with the primary node and then use DRM to
+            // get the associated render node.
+            if (auto primaryNode = drmPrimaryNodeDevice(device)) {
+                mainDevice->primaryNode = WTF::move(*primaryNode);
+                mainDevice->renderNode = drmRenderNodeDeviceFromPrimaryNodeDevice(mainDevice->primaryNode);
+                return;
+            }
+        }
+
+        // If EGL device is not supported fallback to use DRM to find the first device with a render node.
+        if (auto device = drmFirstDeviceWithRenderNode()) {
+            mainDevice->primaryNode = WTF::move(device->first);
+            mainDevice->renderNode = WTF::move(device->second);
+        }
+    });
+    return mainDevice.get();
+''',
+     r'''            mainDevice->renderNode = CString(envDeviceFile);
+            mainDevice->primaryNode = drmPrimaryNodeDeviceForRenderNodeDevice(mainDevice->renderNode);
+            return;
+        }
+
+        // A caller may explicitly request a software renderer. Do not select
+        // an arbitrary DRM device as a substitute for that intent. Explicit
+        // WPE transport/device selection above remains authoritative.
+        const char* software = getenv("LIBGL_ALWAYS_SOFTWARE");
+        if (software && (!g_ascii_strcasecmp(software, "1") || !g_ascii_strcasecmp(software, "true")
+            || !g_ascii_strcasecmp(software, "yes") || !g_ascii_strcasecmp(software, "on") || !g_ascii_strcasecmp(software, "y")))
+            return;
+
+        auto eglDisplay = currentEGLDisplay();
+        // No EGL display is not evidence of a software device. Independent
+        // DRM enumeration remains available when no device was selected.
+        if (auto device = eglDisplay != EGL_NO_DISPLAY ? eglDisplayDevice(eglDisplay) : nullptr) {
+            auto* extensions = eglQueryDeviceStringEXT(device, EGL_EXTENSIONS);
+            if (WebCore::GLContext::isExtensionSupported(extensions, "EGL_MESA_device_software"))
+                return;
+            if (WebCore::GLContext::isExtensionSupported(extensions, "EGL_EXT_device_type")) {
+                EGLAttrib type;
+                if (eglQueryDeviceAttribEXT(device, EGL_DEVICE_TYPE_EXT, &type) && type == EGL_DEVICE_TYPE_CPU_EXT)
+                    return;
+            }
+
+            auto renderNode = drmRenderNodeDevice(device);
+            auto primaryNode = drmPrimaryNodeDevice(device);
+            if (renderNode && !renderNode->isNull()) {
+                mainDevice->renderNode = WTF::move(*renderNode);
+#if USE(LIBDRM)
+                // Only accept the primary peer of this exact render node.
+                // Conflicting EGL reports cannot authorize a different GPU.
+                auto peer = drmPrimaryNodeDeviceForRenderNodeDevice(mainDevice->renderNode);
+                if (!primaryNode || primaryNode->isNull() || *primaryNode == peer)
+                    mainDevice->primaryNode = WTF::move(peer);
+#else
+                // Both paths come from the same EGLDeviceEXT in this build.
+                if (primaryNode && !primaryNode->isNull())
+                    mainDevice->primaryNode = WTF::move(*primaryNode);
+#endif
+                return;
+            }
+            if (primaryNode && !primaryNode->isNull()) {
+                mainDevice->primaryNode = WTF::move(*primaryNode);
+                mainDevice->renderNode = drmRenderNodeDeviceFromPrimaryNodeDevice(mainDevice->primaryNode);
+                return;
+            }
+            // A supported query returning null is an explicit no-node
+            // result, not a reason to switch to an unrelated GPU.
+            if (renderNode || primaryNode)
+                return;
+        }
+
+        // No selected EGL device: only an unambiguous DRM candidate is safe.
+        if (auto device = drmUniqueDevice()) {
+            mainDevice->primaryNode = WTF::move(device->first);
+            mainDevice->renderNode = WTF::move(device->second);
+        }
+    });
+    return mainDevice.get();
+'''),
+    (Path("Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp"),
+     r'''        WTFLogAlways("Failed to create GBM buffer of size %dx%d: no valid format found", size.width(), size.height());
+        return nullptr;
+    }
+
+    auto gbmDevice = bufferFormat.gbmDevice;
+    if (!gbmDevice) {
+        gbmDevice = DRMDeviceManager::singleton().mainGBMDevice(bufferFormat.usage == RendererBufferFormat::Usage::Scanout ?
+            DRMDeviceManager::NodeType::Primary : DRMDeviceManager::NodeType::Render);
+    }
+    if (!gbmDevice) {
+        WTFLogAlways("Failed to create GBM buffer of size %dx%d: no GBM device found", size.width(), size.height());
+''',
+     r'''        WTFLogAlways("Failed to create GBM buffer of size %dx%d: no valid format found", size.width(), size.height());
+        return nullptr;
+    }
+
+    auto gbmDevice = bufferFormat.gbmDevice;
+    // An explicitly selected tranche device that failed creation must not
+    // silently use the main GPU (including after a permission denial).
+    if (!gbmDevice && bufferFormat.drmDevice.isNull()) {
+        gbmDevice = DRMDeviceManager::singleton().mainGBMDevice(bufferFormat.usage == RendererBufferFormat::Usage::Scanout ?
+            DRMDeviceManager::NodeType::Primary : DRMDeviceManager::NodeType::Render);
+    }
+    if (!gbmDevice) {
+        WTFLogAlways("Failed to create GBM buffer of size %dx%d: no GBM device found", size.width(), size.height());
+'''),
+    (Path("Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.h"),
+     r'''        BufferFormat& operator=(BufferFormat&& other)
+        {
+            usage = std::exchange(other.usage, RendererBufferFormat::Usage::Rendering);
+            fourcc = std::exchange(other.fourcc, 0);
+#if USE(GBM)
+            modifiers = WTF::move(other.modifiers);
+            gbmDevice = WTF::move(other.gbmDevice);
+#endif
+            return *this;
+        }
+''',
+     r'''        BufferFormat& operator=(BufferFormat&& other)
+        {
+            usage = std::exchange(other.usage, RendererBufferFormat::Usage::Rendering);
+            fourcc = std::exchange(other.fourcc, 0);
+#if USE(GBM)
+            drmDevice = WTF::move(other.drmDevice);
+            modifiers = WTF::move(other.modifiers);
+            gbmDevice = WTF::move(other.gbmDevice);
+#endif
+            return *this;
+        }
+'''),
+)
 
 
 GPU_PROCESS_SOURCE = Path("Source/WebKit/GPUProcess/glib/GPUProcessGLib.cpp")
@@ -411,15 +903,176 @@ EXTENSION_TOKEN_NEW = r'''        if ((extensionListPtr == extensionList || exte
 '''
 
 
-def apply(root: Path) -> bool:
+GBM_INCLUDES_OLD = '#include <epoxy/egl.h>\n#include <gbm.h>\n'
+GBM_INCLUDES_NEW = '#include <epoxy/egl.h>\n#include <epoxy/gl.h>\n#include <cstring>\n#include <gbm.h>\n'
+SURFACELESS_ENTRYPOINT_OLD = '    if (GLContext::isExtensionSupported(extensions, "EGL_EXT_platform_base"))\n        glDisplay = GLDisplay::create(eglGetPlatformDisplayEXT(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, nullptr));\n    else if (GLContext::isExtensionSupported(extensions, "EGL_KHR_platform_base"))\n        glDisplay = GLDisplay::create(eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, nullptr));\n'
+SURFACELESS_ENTRYPOINT_NEW = '    if (GLContext::isExtensionSupported(extensions, "EGL_EXT_platform_base")) {\n        auto getPlatformDisplay = reinterpret_cast<PFNEGLGETPLATFORMDISPLAYEXTPROC>(eglGetProcAddress("eglGetPlatformDisplayEXT"));\n        if (getPlatformDisplay)\n            glDisplay = GLDisplay::create(getPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, nullptr));\n    } else if (GLContext::isExtensionSupported(extensions, "EGL_KHR_platform_base")) {\n        auto getPlatformDisplay = reinterpret_cast<PFNEGLGETPLATFORMDISPLAYPROC>(eglGetProcAddress("eglGetPlatformDisplay"));\n        if (getPlatformDisplay)\n            glDisplay = GLDisplay::create(getPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, nullptr));\n    }\n'
+
+
+# Reviewed pbuffer series ceb7be48b4de469416ea9e513ccffb79490ab404.
+# Each edit uses line offsets into the exact generated preimage, with both
+# whole-file identities pinned. All files are staged before any write.
+BINDING_LIFETIME_EDITS = [(Path("Source/WebCore/platform/graphics/egl/GLContext.cpp"),
+  '85cdc0f24947d16cc8c3eac275192d3e5140948bb1827cfd2e8011a19475106d',
+  'd6b5f1d6b2af69b04db5ee8cae4cf5c7658e349f0eeec08979f212c01edf7e98',
+  [(434,
+    441,
+    '        ScopedGLContextCurrent scopedCurrent(*this);\n'
+    '        if (scopedCurrent.didMakeCurrent() && !enableDebugLogging()) {\n'),
+   (446, 449, ''),
+   (466,
+    467,
+    '                // A failed makeCurrent, or a switch to another context, leaves\n'
+    '                // the other binding intact. Do not unbind a context we do not own.\n'
+    '                if (eglGetCurrentDisplay() == eglDisplay && eglGetCurrentContext() == m_context)\n'
+    '                    eglMakeCurrent(eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);\n'),
+   (534,
+    535,
+    '    auto display = m_display.get();\n'
+    '    if (!display || display->eglDisplay() == EGL_NO_DISPLAY)\n'
+    '        return false;\n'
+    '\n'
+    '    // Wrapper bookkeeping can be stale when external EGL code changes the\n'
+    '    // current binding, including changing only the read or draw surface.\n'
+    '    if (isCurrent() && current() == this && eglGetCurrentSurface(EGL_DRAW) == m_surface && '
+    'eglGetCurrentSurface(EGL_READ) == m_surface)\n'),
+   (537, 541, ''),
+   (542,
+    542,
+    '    if (context && context->type() == GLContextWrapper::Type::Native && !current()) {\n'
+    '        context->didUnmakeContextCurrent();\n'
+    '        context = nullptr;\n'
+    '    }\n'
+    '\n'
+    '    // ANGLE has separate EGL bookkeeping and must be explicitly deactivated.\n'),
+   (543, 545, '    if (isSwitchingFromANGLE && !context->unmakeCurrentImpl())\n        return false;\n'),
+   (546, 548, '    if (eglMakeCurrent(display->eglDisplay(), m_surface, m_surface, m_context)) {\n'),
+   (552,
+    555,
+    '    // A failed native activation must not leave a failed ANGLE restoration\n'
+    '    // advertised as current in the wrapper.\n'
+    '    if (isSwitchingFromANGLE && !context->makeCurrentImpl())\n'
+    '        context->didUnmakeContextCurrent();\n'),
+   (565,
+    566,
+    '    if (!display || display->eglDisplay() == EGL_NO_DISPLAY)\n'
+    '        return false;\n'
+    '\n'
+    '    if (eglGetCurrentDisplay() != display->eglDisplay() || eglGetCurrentContext() != m_context) {\n'
+    '        didUnmakeContextCurrent();\n'
+    '        return true;\n'
+    '    }\n'
+    '\n'
+    '    if (eglMakeCurrent(display->eglDisplay(), EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT)) {\n'),
+   (576,
+    579,
+    '    if (!context || context->type() != GLContextWrapper::Type::Native)\n'
+    '        return nullptr;\n'
+    '\n'
+    '    auto* nativeContext = static_cast<GLContext*>(context);\n'
+    '    auto display = nativeContext->m_display.get();\n'
+    '    if (!display || display->eglDisplay() == EGL_NO_DISPLAY || eglGetCurrentDisplay() != '
+    'display->eglDisplay() || eglGetCurrentContext() != nativeContext->m_context)\n'
+    '        return nullptr;\n'
+    '\n'
+    '    return nativeContext;\n'),
+   (662,
+    662,
+    'GLContext::ScopedContextState::ScopedContextState()\n'
+    '    : wrapper(GLContextWrapper::currentContext())\n'
+    '    , display(eglGetCurrentDisplay())\n'
+    '    , context(eglGetCurrentContext())\n'
+    '    , readSurface(eglGetCurrentSurface(EGL_READ))\n'
+    '    , drawSurface(eglGetCurrentSurface(EGL_DRAW))\n'
+    '{\n'
+    '    if (wrapper && wrapper->type() == GLContextWrapper::Type::Native && !GLContext::current())\n'
+    '        wrapper = nullptr;\n'
+    '}\n'
+    '\n'
+    'void GLContext::ScopedContextState::restore(GLContext& active)\n'
+    '{\n'
+    '    if (wrapper && wrapper->type() == GLContextWrapper::Type::Angle) {\n'
+    '        if (!active.unmakeContextCurrent())\n'
+    '            return;\n'
+    '        if (wrapper->makeCurrentImpl())\n'
+    '            wrapper->didMakeContextCurrent();\n'
+    '        else\n'
+    '            RELEASE_LOG_INFO(Compositing, "Cannot restore previous ANGLE context.");\n'
+    '        return;\n'
+    '    }\n'
+    '\n'
+    '    if (context == EGL_NO_CONTEXT) {\n'
+    '        active.unmakeContextCurrent();\n'
+    '        return;\n'
+    '    }\n'
+    '\n'
+    '    // Preserve the exact binding, rather than normalizing the read and draw\n'
+    "    // surfaces through the native wrapper's ordinary makeCurrent method.\n"
+    '    if (!eglMakeCurrent(display, drawSurface, readSurface, context)) {\n'
+    '        RELEASE_LOG_INFO(Compositing, "Cannot restore previous EGL context: %s.", lastErrorString());\n'
+    '        return;\n'
+    '    }\n'
+    '\n'
+    '    if (wrapper)\n'
+    '        wrapper->didMakeContextCurrent();\n'
+    '    else if (auto* tracked = GLContextWrapper::currentContext())\n'
+    '        tracked->didUnmakeContextCurrent();\n'
+    '}\n'
+    '\n'),
+   (664, 664, '    , m_didMakeCurrent(m_context->makeContextCurrent())\n'),
+   (665, 676, ''),
+   (680,
+    680,
+    '    if (m_didMakeCurrent)\n'
+    '        m_previous.restore(*m_context);\n'
+    '    // Destroy only after restoring the old binding. The context destructor\n'
+    '    // must not unbind another context (including the restored one).\n'),
+   (681, 686, ''),
+   (690, 690, '    , m_didMakeCurrent(m_context.makeContextCurrent())\n'),
+   (691, 702, ''),
+   (706, 715, '    if (m_didMakeCurrent)\n        m_previous.restore(m_context);\n')]),
+ (Path("Source/WebCore/platform/graphics/egl/GLContext.h"),
+  'dd64e7d8f175ab11506210ce13df25e9ea8a74a3d9e9f50ea25a207ffdb25f71',
+  '768467fc019a31b8624ca4d93294b82e0e960b57b748595b8966f5b5f77ea61a',
+  [(110,
+    110,
+    'private:\n'
+    '    struct ScopedContextState {\n'
+    '        ScopedContextState();\n'
+    '        void restore(GLContext&);\n'
+    '        GLContextWrapper* wrapper;\n'
+    '        EGLDisplay display;\n'
+    '        EGLContext context;\n'
+    '        EGLSurface readSurface;\n'
+    '        EGLSurface drawSurface;\n'
+    '    };\n'
+    '\n'
+    'public:\n'),
+   (116, 123, '        ScopedContextState m_previous;\n'),
+   (124, 124, '        bool m_didMakeCurrent;\n'),
+   (131, 131, '        bool didMakeCurrent() const { return m_didMakeCurrent; }\n'),
+   (132, 139, '        ScopedContextState m_previous;\n'),
+   (140, 140, '        bool m_didMakeCurrent;\n')]),
+ (Path("Source/WebCore/platform/graphics/egl/GLDisplay.cpp"),
+  '4292d52d67d77720ddaf3d494ecd4c4f1582a980d924e79d0eb55bf1c2ef7add',
+  'ca72067738165531e1346104a7aa39731ba47b7d45ba98fbaf42a3101cabd5d0',
+  [(125,
+    126,
+    '    if (eglGetCurrentDisplay() == display)\n'
+    '        eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);\n')])]
+
+
+def plan_bootstrap(root: Path) -> dict[Path, str]:
     replacements = {}
     for source, old, new in ((SOURCE, OLD, NEW),
+                             (SOURCE, SURFACELESS_ENTRYPOINT_OLD, SURFACELESS_ENTRYPOINT_NEW),
+                             (GBM_SOURCE, GBM_INCLUDES_OLD, GBM_INCLUDES_NEW),
                              (GBM_SOURCE, GBM_OLD, GBM_NEW),
                              (GBM_SOURCE, GBM_EXTENSION_OLD, GBM_EXTENSION_NEW),
                              (GBM_SOURCE, GBM_FINAL_OLD, GBM_FINAL_NEW),
                              (WEBPROCESS_SOURCE, WEBPROCESS_OLD, WEBPROCESS_NEW),
                              (GPU_PROCESS_SOURCE, GPU_PROCESS_OLD, GPU_PROCESS_NEW),
-                             (DRM_MANAGER_SOURCE, DRM_MANAGER_OLD, DRM_MANAGER_NEW),
+                             *DRM_POLICY_REPLACEMENTS,
                              (GL_CONTEXT_SOURCE, GL_CONTEXT_OLD, GL_CONTEXT_NEW),
                              (GL_CONTEXT_SOURCE, GL_CONFIG_OLD, GL_CONFIG_NEW),
                              (GL_CONTEXT_SOURCE, EXTENSION_TOKEN_OLD, EXTENSION_TOKEN_NEW),
@@ -430,10 +1083,7 @@ def apply(root: Path) -> bool:
                              (GL_DISPLAY_HEADER_SOURCE, GL_DISPLAY_HEADER_OLD, GL_DISPLAY_HEADER_NEW),
                              (WPE_WAYLAND_SOURCE, WPE_WAYLAND_FEEDBACK_OLD, WPE_WAYLAND_FEEDBACK_NEW),
                              (GST_PLATFORM_SOURCE, GST_EGL_INCLUDE_OLD, GST_EGL_INCLUDE_NEW),
-                             (GST_PLATFORM_SOURCE, GST_PLATFORM_OLD, GST_PLATFORM_NEW),
-                             (DRM_MAIN_SOURCE, DRM_MAIN_OLD, DRM_MAIN_NEW),
-                             (DRM_MAIN_SOURCE, DRM_NO_EGL_OLD, DRM_NO_EGL_NEW),
-                             (DRM_MAIN_SOURCE, DRM_NULL_RENDER_OLD, DRM_NULL_RENDER_NEW)):
+                             (GST_PLATFORM_SOURCE, GST_PLATFORM_OLD, GST_PLATFORM_NEW)):
         path = root / source
         content = replacements.get(path)
         if content is None:
@@ -445,7 +1095,31 @@ def apply(root: Path) -> bool:
         if content.count(old) != 1:
             raise ValueError(f"unexpected WPE 2.54.2 EGL source: {source}")
         replacements[path] = content.replace(old, new, 1)
-    # Validate every source before writing any file.
+    return replacements
+
+
+def plan_binding_lifetime(root: Path, replacements: dict[Path, str]) -> None:
+    for source, before_hash, after_hash, edits in BINDING_LIFETIME_EDITS:
+        path = root / source
+        content = replacements[path] if path in replacements else path.read_text()
+        digest = hashlib.sha256(content.encode()).hexdigest()
+        if digest == after_hash:
+            continue
+        if digest != before_hash:
+            raise ValueError(f"unexpected WPE 2.54.2 binding lifetime source: {source}")
+        lines = content.splitlines(keepends=True)
+        for start, end, replacement in reversed(edits):
+            lines[start:end] = [replacement]
+        candidate = "".join(lines)
+        if hashlib.sha256(candidate.encode()).hexdigest() != after_hash:
+            raise ValueError(f"incorrect WPE 2.54.2 binding lifetime postimage: {source}")
+        replacements[path] = candidate
+
+
+def apply(root: Path) -> bool:
+    replacements = plan_bootstrap(root)
+    plan_binding_lifetime(root, replacements)
+    # Validate every source and lifetime postimage before writing any file.
     for path, content in replacements.items():
         path.write_text(content)
     return bool(replacements)
