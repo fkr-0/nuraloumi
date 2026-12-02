@@ -3,6 +3,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -14,6 +15,74 @@ DEB_SCRIPT = (ROOT / "scripts/build-ci-debian-deb.sh").read_text()
 
 
 class NativePackageCiContract(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("dpkg-deb"), "requires real dpkg-deb")
+    def test_debian_gpu_native_payload_round_trip(self):
+        # Synthetic bytes exercise package transfer only, never ELF qualification.
+        sha = "a" * 40
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            stage = root / "stage"
+            def put(name, data=b"fixture", executable=False):
+                path = stage / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+                if executable:
+                    path.chmod(0o755)
+            put("MANIFEST.txt", ("schema=nuraloumi-package-manifest-v1\n"
+                                 "target=armv7-unknown-linux-gnueabihf\n"
+                                 "git_dirty=false\n"
+                                 f"git_commit={sha}\n"
+                                 "browser_runtime=required\n"
+                                 "version=0.0.8-rc.2\n").encode())
+            for name in ("panel", "browser", "player", "playerd", "notificationd"):
+                put("bin/nuraloumi-" + name, executable=True)
+            for name in ("browser", "player", "files", "notifications"):
+                put("share/applications/nuraloumi-" + name + ".desktop")
+            put("share/dbus-1/services/org.freedesktop.Notifications.service",
+                b"Exec=/usr/bin/nuraloumi-notificationd\n")
+            put("libexec/nuraloumi/browser/runtime.json")
+            put("libexec/nuraloumi/browser/nurabrowser-core", executable=True)
+            for name in ("config/nuraloumi.toml.example",
+                         "share/nuraloumi/qualification/README.md", "LICENSE", "README.md"):
+                put(name)
+            def build(label):
+                out = root / label
+                result = subprocess.run(
+                    ["sh", "-x", str(ROOT / "scripts/build-ci-debian-deb.sh"),
+                     str(stage), str(out), sha], capture_output=True, text=True)
+                return out, result
+            out, result = build("software")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            extracted = root / "software-extracted"
+            subprocess.run(["dpkg-deb", "-x", str(next(out.glob("*.deb"))),
+                            str(extracted)], check=True)
+            self.assertFalse((extracted / "usr/lib/nuraloumi/video").exists())
+            modules = {
+                "provenance.json": b"producer fixture",
+                "lib/libnuraloumi-video.so": b"video engine fixture",
+                "gst/libgstv4l2codecs.so": b"plugin fixture",
+                "gst/libgstextra.so": b"transitive plugin fixture",
+            }
+            for name, data in modules.items():
+                put("lib/nuraloumi/video/" + name, data)
+            out, result = build("gpu")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            extracted = root / "gpu-extracted"
+            subprocess.run(["dpkg-deb", "-x", str(next(out.glob("*.deb"))),
+                            str(extracted)], check=True)
+            actual = extracted / "usr/lib/nuraloumi/video"
+            self.assertEqual({str(f.relative_to(actual)): f.read_bytes()
+                              for f in actual.rglob("*") if f.is_file()}, modules)
+            (stage / "lib/nuraloumi/video/gst/libgstv4l2codecs.so").unlink()
+            out, result = build("missing-plugin")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(list(out.glob("*.deb")))
+
+    def test_debian_gpu_tar_verification_precedes_native_package(self):
+        step = DEB.split("Package and verify combined WPE plus glibc GPU-video variant", 1)[1]
+        self.assertLess(step.index("verify_packaged_sl101_video.py"),
+                        step.index("build-ci-debian-deb.sh"))
+
     def test_native_packages_ship_qol_launchers_and_user_bus_activation(self):
         # Do not let an audited staging tar conceal missing native-package
         # integration: both package constructors must install all launchers.
