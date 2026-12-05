@@ -178,6 +178,112 @@ def release_gbm_harness(text):
     return text.replace("expectedTerminal=true;", "expectedTerminal=false;")
 
 
+# The previous verifier covered the pre-join source contract. Adapt only
+# mock boundaries and expected lifetime semantics for the exact joined
+# producer, not any generated production method bodies.
+JOINED_BOOTSTRAP_SHA = "422fa36d752f2c253c6f4f6b3fdd46dcc25ac9c546bd22cb8ce89399df14fe90"
+JOINED_NATIVE_HARNESS_REV = "ceb7be48b4de469416ea9e513ccffb79490ab404"
+JOINED_NATIVE_HARNESS = "docs/qualification/wpe-downstream-pbuffer/test-gstgl-scope-replay.py"
+
+
+def joined_display_harness(text):
+    text = replace_once(text, "#define eglMakeCurrent trackedCurrent",
+        """#define eglMakeCurrent trackedCurrent
+static EGLDisplay trackedCurrentDisplay() {
+    if (mode == "software") return eglGetCurrentDisplay();
+    if (mode == "current-display") return reinterpret_cast<EGLDisplay>(1);
+    if (mode == "foreign-display") return reinterpret_cast<EGLDisplay>(2);
+    return EGL_NO_DISPLAY;
+}
+#define eglGetCurrentDisplay trackedCurrentDisplay""")
+    text = replace_once(text, "terminateCalls == 1 && unbindCalls == 1;",
+        'terminateCalls == 1 && unbindCalls == unsigned(mode == "current-display");')
+    return replace_once(text, 'cases = ["no-display", "initial-failure", "version14", "version15"]',
+        'cases = ["no-display", "initial-failure", "version14", "version15", '
+        '"current-display", "foreign-display"]')
+
+
+def joined_gbm_harness(text):
+    text = release_gbm_harness(text)
+    text = replace_once(text,
+        "static EGLContext nativeContext=reinterpret_cast<EGLContext>(2);",
+        "static EGLContext nativeContext=EGL_NO_CONTEXT;")
+    text = replace_once(text,
+        "static EGLDisplay nativeDisplay=reinterpret_cast<EGLDisplay>(1);",
+        """static EGLDisplay nativeDisplay=EGL_NO_DISPLAY;
+#define GL_RENDERER 0x1F01
+static const unsigned char* glGetString(unsigned name) {
+    assert(name==GL_RENDERER && nativeContext==reinterpret_cast<EGLContext>(2)
+        && nativeDisplay==reinterpret_cast<EGLDisplay>(1));
+    return reinterpret_cast<const unsigned char*>("Tegra");
+}""")
+    text = replace_once(text,
+        "    EGLContext platformContext() const { return nativeContext; }\n"
+        "    struct ScopedGLContextCurrent { explicit ScopedGLContextCurrent(GLContext&) {} };",
+        """    static GLContext* currentContext() { return nativeContext ? current() : nullptr; }
+    EGLContext platformContext() const { return reinterpret_cast<EGLContext>(2); }
+    struct ScopedGLContextCurrent {
+        EGLContext oldContext=nativeContext;
+        EGLDisplay oldDisplay=nativeDisplay;
+        explicit ScopedGLContextCurrent(GLContext& context) {
+            nativeContext=context.platformContext();
+            nativeDisplay=reinterpret_cast<EGLDisplay>(1);
+        }
+        ~ScopedGLContextCurrent() { nativeContext=oldContext; nativeDisplay=oldDisplay; }
+    };""")
+    text = replace_once(text,
+        "    EGLDisplay eglDisplay() const { return nativeDisplay; }",
+        "    EGLDisplay eglDisplay() const { return reinterpret_cast<EGLDisplay>(1); }\n"
+        "    void terminate() {}")
+    return replace_once(text,
+        "    GLDisplay& glDisplay() { return *gl; }",
+        "    GLDisplay& glDisplay() { return *gl; }\n    void clearGLContexts() {}")
+
+
+def joined_gstgl_harness(text, header):
+    start = header.index("private:\n    struct ScopedContextState")
+    end = header.index("private:\n    static EGLContext createEGLContext", start)
+    declaration = header[start:end]
+    require("void restore(GLContext&);" in declaration
+            and "bool m_didMakeCurrent;" in declaration, "joined scope header drift")
+    text = replace_once(text,
+        'scope=s[s.index("GLContext::ScopedGLContextCurrent::ScopedGLContextCurrent("):'
+        's.index("#if ENABLE(MEDIA_TELEMETRY)",s.index("GLContext::ScopedGLContextCurrent::ScopedGLContextCurrent("))]',
+        'start=s.index("GLContext::ScopedContextState::ScopedContextState()")\n'
+        'scope=s[start:s.index("#if ENABLE(MEDIA_TELEMETRY)",start)]')
+    old = """    class ScopedGLContextCurrent {
+        struct {GLContext* glContext=nullptr;EGLDisplay display=nullptr;EGLContext context=nullptr;EGLSurface readSurface=nullptr,drawSurface=nullptr;} m_previous;
+        GLContext& m_context;
+    public:
+        explicit ScopedGLContextCurrent(GLContext&);
+        ~ScopedGLContextCurrent();
+    };"""
+    text = replace_once(text, old, declaration)
+    # A stale logical tracker no longer vetoes a valid rebind. Preserve the
+    # external native binding and clear the stale tracker. Separately inject
+    # an actual native bind that lies about success: wrapping must reject it.
+    text = replace_once(text,
+        'mode=="tracked-other" || mode=="cached-active";',
+        'mode=="tracked-other" || mode=="cached-active" || mode=="wrong-display";')
+    text = replace_once(text,
+        'if(mode=="bind-fail" || mode=="wrong-display" || mode=="zero-handle" || mode=="active-gst")',
+        'if(mode=="bind-fail" || mode=="wrong-display-after-bind" || mode=="zero-handle" || mode=="active-gst")')
+    text = replace_once(text,
+        'currentDisplay=c?d:EGL_NO_DISPLAY; currentContext=c;readSurface=read;drawSurface=draw;return EGL_TRUE;',
+        'currentDisplay=c?d:EGL_NO_DISPLAY; currentContext=c;readSurface=read;drawSurface=draw;\n'
+        '    if(c==expectedContext && mode=="wrong-display-after-bind")currentDisplay=foreignDisplay;\n'
+        '    return EGL_TRUE;')
+    text = replace_once(text,
+        'if(first)pass &= reinterpret_cast<Wrapped*>(first)->filled && !reinterpret_cast<Wrapped*>(first)->active;',
+        'if(first)pass &= reinterpret_cast<Wrapped*>(first)->filled && !reinterpret_cast<Wrapped*>(first)->active;\n'
+        '    if(mode=="wrong-display")pass &= makeCalls>=2 && GLContextWrapper::tracked==nullptr;')
+    text = replace_once(text,
+        '"bind-fail","wrong-display","wrapper-null",',
+        '"bind-fail","wrong-display","wrong-display-after-bind","wrapper-null",')
+    return replace_once(text, "#include <EGL/egl.h>",
+        "#define WTF_MAKE_NONCOPYABLE(x)\n#define RELEASE_LOG_INFO(...) ((void)0)\n#include <EGL/egl.h>")
+
+
 def run_profiles(inputs, base, patch_paths, work, env):
     pristine = snapshot(base)
     results = []
@@ -336,7 +442,7 @@ int main(){
             "output": "\n".join(m["output"] for m in modes)}
 
 
-def verify(repo, candidate, archive, native=False, *, expected_tests=None):
+def verify(repo, candidate, archive, native=False, *, expected_tests=None, joined=False):
     require(sha(archive) == ARCHIVE_SHA, "wrong upstream archive SHA256")
     candidate = resolve(repo, candidate)
     expected_tests = expected_patcher_tests(candidate, expected_tests)
@@ -352,6 +458,9 @@ def verify(repo, candidate, archive, native=False, *, expected_tests=None):
             materialize(repo, candidate, path, inputs / path)
         for name in HARNESS_FILES:
             materialize(repo, harness_revision, f"{HARNESS_DIR}/{name}", harnesses / name)
+        if joined:
+            require(sha(inputs / BOOTSTRAP) == JOINED_BOOTSTRAP_SHA,
+                    "joined adapter requires the reviewed graphics producer bytes")
         patch_paths = [{source_path(p) for p in re.findall(
             r"^--- a/(Source/\S+)$", (inputs / PATCH_DIR / name).read_text(), re.M)}
             for name in PATCHES]
@@ -393,22 +502,35 @@ def verify(repo, candidate, archive, native=False, *, expected_tests=None):
                 and snapshot(base) == generated, "bootstrap reapplication changed bytes")
         profiles = run_profiles(inputs, base, patch_paths, work, env)
         gbm = harnesses / "test-release-gbm-negotiation.py"
-        gbm.write_text(release_gbm_harness((harnesses / "test-gbm-platform-negotiation.py").read_text()))
+        gbm_source = (harnesses / "test-gbm-platform-negotiation.py").read_text()
+        gbm.write_text((joined_gbm_harness if joined else release_gbm_harness)(gbm_source))
+        if joined:
+            for filename, adapter in (
+                ("test-egl-display.py", joined_display_harness),
+                ("test-gstgl-wrapper.py", lambda text: joined_gstgl_harness(
+                    text, (base / GL_CONTEXT).with_suffix(".h").read_text())),
+            ):
+                p = harnesses / filename
+                p.write_text(adapter(p.read_text()))
         specs = [
             ("egl-config", "test-egl-config.py", [base / GL_CONTEXT], "10/10"),
-            ("egl-display", "test-egl-display.py", [base], "4/4"),
+            ("egl-display", "test-egl-display.py", [base], "6/6" if joined else "4/4"),
             ("wayland-direct", "test-wayland-feedback.py", [base], "9/9"),
             ("wayland-wire", "test-wayland-feedback.py", [base, "--wire"], "4/4"),
             ("extension-tokens", "test-extension-token-matching.py", [base], "14/14"),
             ("gbm-negotiation", gbm.name, [base, "--token-boundary"], "15/15"),
-            ("gstgl-wrapper", "test-gstgl-wrapper.py", [base], "16/16"),
+            ("gstgl-wrapper", "test-gstgl-wrapper.py", [base], "17/17" if joined else "16/16"),
         ]
         for name, file, args, expected in specs:
             tests.append(test_result(name, [py, harnesses / file, *args], expected, env=env, cwd=work))
         tests.append(gpu_process_control(base, work, env))
         if native:
+            native_harness = harnesses / "test-gstgl-native-software.py"
+            if joined:
+                native_harness = harnesses / "test-gstgl-scope-replay.py"
+                materialize(repo, JOINED_NATIVE_HARNESS_REV, JOINED_NATIVE_HARNESS, native_harness)
             for name, args in (("gstgl-native-direct", [base]), ("gstgl-native-epoxy", [base, "--epoxy"])):
-                tests.append(test_result(name, [py, harnesses / "test-gstgl-native-software.py", *args],
+                tests.append(test_result(name, [py, native_harness, *args],
                                          "3/3", env=env, cwd=work, native=True))
         else:
             tests.append({"name": "native-software", "status": "not_requested"})
@@ -420,7 +542,7 @@ def verify(repo, candidate, archive, native=False, *, expected_tests=None):
             "harness_sha256": snapshot(harnesses), "archive_members_checked": len(wanted),
             "bootstrap_source_drift_rejected": True, "bootstrap_idempotent": True,
             "generated_sha256": generated, "profiles": profiles, "tests": tests,
-            "native_software_requested": native,
+            "native_software_requested": native, "joined_adapter": joined,
             "qualification": "FAILED" if failed else "INCOMPLETE" if skipped else
                              "SOURCE_AND_SOFTWARE_CONTROLS_ONLY" if native else "SOURCE_CONTROLS_ONLY",
             "native_webkit_build": False, "armv7_runtime_qualified": False, "deployment_qualified": False,
@@ -434,12 +556,13 @@ def main():
     parser.add_argument("--archive", required=True, type=Path)
     parser.add_argument("--expected-patcher-tests", type=int,
                         help="Reviewed exact test count; required for unpinned candidates")
+    parser.add_argument("--joined", action="store_true", help="Exact reviewed downstream graphics join contract")
     parser.add_argument("--native-software", action="store_true",
                         help="Also execute explicitly isolated Mesa/GstGL controls")
     args = parser.parse_args()
     try:
         result = verify(args.repo.resolve(), args.candidate, args.archive.resolve(),
-                        args.native_software, expected_tests=args.expected_patcher_tests)
+                        args.native_software, expected_tests=args.expected_patcher_tests, joined=args.joined)
     except (ValueError, OSError, subprocess.SubprocessError, tarfile.TarError) as error:
         print(json.dumps({"qualification": "FAILED", "error": str(error)}, indent=2))
         return 1
