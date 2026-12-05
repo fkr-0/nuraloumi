@@ -53,7 +53,52 @@ jobs:
       PLATFORM_COMMIT: 92d1ae4d8b5b13033aa41675960cb025d0fe00a8
       PLATFORM_ASSET: https://github.com/fkr-0/sl101_linux/releases/download/ci-grate0098-inputs-v1/sl101-grate0098-ci-inputs.tar.gz
       ARM_IMAGE: alpine@sha256:1d6c98b14f1e5d3f684835947bbd4b2188cd767e6b7e928e8ab35538be7099cd
+      # Exact ARM64 manifest of tonistiigi/binfmt:qemu-v9.2.2. Only arm is registered.
+      BINFMT_IMAGE: tonistiigi/binfmt@sha256:d5d07b19bbe9750882d96e34f503373ed739bc98684dbbf24474fe9cac7d7c49
     steps:
+      - name: Prove ARMv7 execution and nested chroot before artifact access
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p lane/results
+          test "$(uname -m)" = aarch64
+          docker pull --platform linux/arm/v7 "$ARM_IMAGE"
+          probe() {
+            docker run --rm --pull=never --platform linux/arm/v7 --network none \
+              --read-only --cap-drop ALL --cap-add SYS_CHROOT --cap-add DAC_OVERRIDE \
+              --security-opt no-new-privileges --pids-limit 32 --memory 128m \
+              -e QEMU_CPU=cortex-a9,neon=off,vfp-d32=off \
+              --entrypoint /bin/sh "$ARM_IMAGE" -ec '
+                test "$(od -An -tu1 -j18 -N2 /bin/busybox | xargs)" = "40 0"
+                /usr/sbin/chroot / /bin/sh -ec "echo ARMV7_NESTED_EXEC_PASS"
+              '
+          }
+          # On ARM64 hosted runners AArch32 EL0 availability varies. A successful
+          # shell AND nested exec is required; never mask a real loader/test failure.
+          if probe > lane/results/armv7-native-probe.log 2>&1; then
+            mode=native_or_preconfigured
+          else
+            cat lane/results/armv7-native-probe.log
+            grep -qi 'exec format error' lane/results/armv7-native-probe.log || exit 1
+            docker pull --platform linux/arm64 "$BINFMT_IMAGE"
+            # Trusted pinned installer runs before any downloaded WPE code.
+            docker run --rm --pull=never --privileged --network none \
+              --platform linux/arm64 "$BINFMT_IMAGE" --install arm \
+              | tee lane/results/binfmt-install.log
+            cat /proc/sys/fs/binfmt_misc/qemu-arm | tee lane/results/binfmt-arm.txt
+            grep -q '^enabled$' lane/results/binfmt-arm.txt
+            grep -Eq '^flags:.*F' lane/results/binfmt-arm.txt
+            if ! probe > lane/results/armv7-emulated-probe.log 2>&1; then
+              cat lane/results/armv7-emulated-probe.log; exit 1
+            fi
+            mode=qemu_arm
+          fi
+          cat lane/results/armv7-*-probe.log
+          grep -qx ARMV7_NESTED_EXEC_PASS lane/results/armv7-*-probe.log || {
+            grep -h -x ARMV7_NESTED_EXEC_PASS lane/results/armv7-*-probe.log;
+          }
+          printf 'ARMV7_EXECUTION_MODE=%s\n' "$mode" | tee lane/results/armv7-execution.txt
+
       - name: Fetch immutable platform-owned recipe
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -105,8 +150,9 @@ jobs:
         run: |
           set -euo pipefail
           recipe="$PWD/platform-source/performance/integration/browser-runtime"
-          docker pull --platform linux/arm/v7 "$ARM_IMAGE"
+          test -s lane/results/armv7-execution.txt
           docker run --rm --pull=never --platform linux/arm/v7 --network none \
+            -e QEMU_CPU=cortex-a9,neon=off,vfp-d32=off \
             --read-only --cap-drop ALL --cap-add SYS_CHROOT --cap-add MKNOD --cap-add DAC_OVERRIDE \
             --security-opt no-new-privileges --pids-limit 128 --memory 1g \
             --tmpfs /candidate/tmp:rw,exec,size=128m --tmpfs /candidate/dev:rw,dev,size=4m \
