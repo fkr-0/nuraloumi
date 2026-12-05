@@ -41,3 +41,6 @@ select_patch "$presentation" 0005-presentation-boundary-trace.patch "${3:-}"
 # W7/W8 metadata-only diagnostics; no caps preference or wait elision.
 select_patch "$media_followup" 0006-w7-media-sync-observation.patch "${3:-}"
 select_patch "$media_followup" 0007-w8-i420-path-observation.patch "${3:-}"
+
+# Correct WebCodecs caps typing on all architectures; never a diagnostic toggle.
+select_patch 1 0008-webcodecs-gstreamer-typed-dimensions.patch "${3:-}"

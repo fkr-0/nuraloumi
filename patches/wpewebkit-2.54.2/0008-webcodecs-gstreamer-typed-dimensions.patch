@@ -1,0 +1,42 @@
+--- a/Source/WebCore/platform/graphics/gstreamer/VideoDecoderGStreamer.cpp
++++ b/Source/WebCore/platform/graphics/gstreamer/VideoDecoderGStreamer.cpp
+@@ -177,6 +177,25 @@
+ void GStreamerVideoDecoder::close()
+ {
+     m_internalDecoder->close();
++}
++
++// VideoDecoder::Config stores uint64_t dimensions, whereas GStreamer caps
++// use signed gint. Avoid passing wider values through variadic calls.
++static bool setVideoDecoderDimensions(GstCaps* caps, uint64_t width, uint64_t height)
++{
++    if (width > static_cast<uint64_t>(G_MAXINT) || height > static_cast<uint64_t>(G_MAXINT))
++        return false;
++    if (!width || !height)
++        return true;
++
++    GValue dimension = G_VALUE_INIT;
++    g_value_init(&dimension, G_TYPE_INT);
++    g_value_set_int(&dimension, static_cast<gint>(width));
++    gst_caps_set_value(caps, "width", &dimension);
++    g_value_set_int(&dimension, static_cast<gint>(height));
++    gst_caps_set_value(caps, "height", &dimension);
++    g_value_unset(&dimension);
++    return true;
+ }
+
+ GStreamerInternalVideoDecoder::GStreamerInternalVideoDecoder(const String& codecName, const VideoDecoder::Config& config, VideoDecoder::OutputCallback&& outputCallback, GRefPtr<GstElement>&& element)
+@@ -228,8 +247,11 @@
+         return;
+     }
+
+-    if (config.width && config.height)
+-        gst_caps_set_simple(m_inputCaps.get(), "width", G_TYPE_INT, config.width, "height", G_TYPE_INT, config.height, nullptr);
++    if (!setVideoDecoderDimensions(m_inputCaps.get(), config.width, config.height)) {
++        GST_WARNING_OBJECT(element.get(), "Video dimensions exceed GStreamer caps range");
++        m_inputCaps.clear();
++        return;
++    }
+
+     GRefPtr<GstElement> harnessedElement;
+     if (!parser.isEmpty()) {
