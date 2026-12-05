@@ -32,15 +32,15 @@ Historical regression 47467223564 failed before target code execution (`exec /bi
 ### Reviewed W7/W8 observation profile
 
 The composer can explicitly admit the reviewed source-only CI projection
-`2f1d4d99c9535724d96a071e389f4d795a4a3be6` from
-`integration/w7-w8-presentation-ci-20261205`, with ten-line source
-profile SHA256 `d1fcb8a4d133c4b5f02b806565c72086694c7076431bf9b680391f7c90ce37cc`.
+`5bc130fae9fc5f5358de225e8d82da368962b045` from
+`ci/w7-w8-presentation-roi-20261205`, with ten-line source
+profile SHA256 `3d41f728f75945a5e147edbc7ca66857c594743309a840a760a61eef1c065081`.
 The profile was regenerated from that exact Git commit and its actual
 patch files. It includes the newer DMA-BUF identity 0005 and W7/W8
 observation-only patches 0006/0007, not the held functional experiments.
 
 Platform admission recipe:
-`2ece81c1cf7dc7d91c1a8025e038d3aa8e22fc52`.
+`276dd215beff7705a05f4252c2beb63b04f563da`.
 A successful exact producer run must be explicitly chosen using
 `workflow_dispatch` with `producer_run_id` and
 `media_followup_diagnostic=true` (other modes false).
@@ -50,3 +50,5 @@ unchanged; no wildcard follow-up branch is automatically admitted.
 If the integrating worker changes the reviewed producer revision or branch,
 update the pin after review, rather than weakening verification.
 No follow-up producer artifact or physical qualification is asserted.
+
+The W7/W8 producer now validates actual paint attachment identity and extent before pixel readback. The superseded viewport-based profile is no longer admitted.

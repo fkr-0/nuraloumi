@@ -57,7 +57,7 @@ jobs:
       HISTORICAL_CONTROL: ${{ github.event_name == 'workflow_dispatch' && inputs.historical_control && '1' || '0' }}
       PRESENTATION_DIAGNOSTIC: ${{ ((github.event_name == 'workflow_dispatch' && inputs.presentation_diagnostic) || (github.event_name == 'workflow_run' && format('{0}', github.event.workflow_run.id) == '47464892907')) && '1' || '0' }}
       MEDIA_FOLLOWUP_DIAGNOSTIC: ${{ github.event_name == 'workflow_dispatch' && inputs.media_followup_diagnostic && '1' || '0' }}
-      PLATFORM_COMMIT: 2ece81c1cf7dc7d91c1a8025e038d3aa8e22fc52
+      PLATFORM_COMMIT: 276dd215beff7705a05f4252c2beb63b04f563da
       PLATFORM_ASSET: https://github.com/fkr-0/sl101_linux/releases/download/ci-grate0098-inputs-v1/sl101-grate0098-ci-inputs.tar.gz
       ARM_IMAGE: alpine@sha256:1d6c98b14f1e5d3f684835947bbd4b2188cd767e6b7e928e8ab35538be7099cd
       # Exact ARM64 manifest of tonistiigi/binfmt:qemu-v9.2.2. Only arm is registered.
@@ -110,7 +110,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: fkr-0/sl101_linux
-          ref: 2ece81c1cf7dc7d91c1a8025e038d3aa8e22fc52
+          ref: 276dd215beff7705a05f4252c2beb63b04f563da
           path: platform-source
           persist-credentials: false
 
