@@ -94,7 +94,7 @@ No runtime behavior change unless explicitly enabled; readback is a separate swi
 +} while (false)
 --- /dev/null
 +++ b/Source/WTF/wtf/NuraPresentationReadback.h
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,115 @@
 +// GLES2 full-ROI oracle. A texture read is performed in its owning context.
 +#pragma once
 +#include "NuraPresentationTrace.h"
@@ -111,6 +111,7 @@ No runtime behavior change unless explicitly enabled; readback is a separate swi
 +    uint64_t nonzeroRGB { 0 };
 +    uint64_t count { 0 };
 +    unsigned fbo { 0 };
++    unsigned minRed { 255 }, maxRed { 0 };
 +    std::array<char, 65> sha256 { };
 +};
 +inline ROI configuredROI(int width, int height)
@@ -189,6 +190,10 @@ No runtime behavior change unless explicitly enabled; readback is a separate swi
 +            for (size_t i = 0; i < count; ++i) {
 +                auto* pixel = bytes.get() + i * 4;
 +                result.nonzeroRGB += (pixel[0] || pixel[1] || pixel[2]);
++                if (pixel[0] < result.minRed)
++                    result.minRed = pixel[0];
++                if (pixel[0] > result.maxRed)
++                    result.maxRed = pixel[0];
 +                for (unsigned c = 0; c < 4; ++c) {
 +                    result.hash ^= pixel[c];
 +                    result.hash *= 1099511628211ULL;
@@ -207,7 +212,7 @@ No runtime behavior change unless explicitly enabled; readback is a separate swi
 +}
 --- /dev/null
 +++ b/Source/WebCore/platform/graphics/gstreamer/NuraGstPresentationTrace.h
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,254 @@
 +// Called with the actual retained video sample in the WebProcess streaming thread.
 +#pragma once
 +#include "../../../../WTF/wtf/NuraPresentationReadback.h"
@@ -216,6 +221,176 @@ No runtime behavior change unless explicitly enabled; readback is a separate swi
 +#include <gst/video/video.h>
 +
 +namespace NuraPresentation {
++// Read L8 planes by sampling, not by attaching a non-renderable format.
++// Diagnostic only. Restore every GL state changed here; never change input
++// texture parameters or infer RGB video blackness from plane intensity.
++inline Pixels sampleLuminance(GstGLFuncs& gl, unsigned source, int width, int height)
++{
++    Pixels result;
++    result.status = "luma_sampler_unsupported";
++    const auto* version = reinterpret_cast<const char*>(gl.GetString(GL_VERSION));
++    if (!version || std::strncmp(version, "OpenGL ES 2.", 12) || !source
++        || width <= 0 || height <= 0 || static_cast<uint64_t>(width) * height > 1920ULL * 1080)
++        return result;
++    if (gl.GetError() != GL_NO_ERROR) {
++        result.status = "preexisting_gl_error";
++        return result;
++    }
++    GLint program = 0, fbo = 0, arrayBuffer = 0, active = 0, texture = 0;
++    GLint viewport[4], maxAttribs = 0;
++    GLboolean mask[4];
++    gl.GetIntegerv(GL_CURRENT_PROGRAM, &program);
++    if (program) {
++        GLint deleted = 0;
++        gl.GetProgramiv(program, GL_DELETE_STATUS, &deleted);
++        if (deleted)
++            return result; // Switching programs would finalize deletion.
++    }
++    gl.GetIntegerv(GL_FRAMEBUFFER_BINDING, &fbo);
++    gl.GetIntegerv(GL_ARRAY_BUFFER_BINDING, &arrayBuffer);
++    gl.GetIntegerv(GL_ACTIVE_TEXTURE, &active);
++    gl.GetIntegerv(GL_VIEWPORT, viewport);
++    gl.GetBooleanv(GL_COLOR_WRITEMASK, mask);
++    gl.GetIntegerv(GL_MAX_VERTEX_ATTRIBS, &maxAttribs);
++    if (maxAttribs <= 0)
++        return result;
++    GLuint attr = maxAttribs - 1;
++    GLint attrEnabled, attrSize, attrType, attrNormalized, attrStride, attrBuffer;
++    void* attrPointer = nullptr;
++    gl.GetVertexAttribiv(attr, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &attrEnabled);
++    gl.GetVertexAttribiv(attr, GL_VERTEX_ATTRIB_ARRAY_SIZE, &attrSize);
++    gl.GetVertexAttribiv(attr, GL_VERTEX_ATTRIB_ARRAY_TYPE, &attrType);
++    gl.GetVertexAttribiv(attr, GL_VERTEX_ATTRIB_ARRAY_NORMALIZED, &attrNormalized);
++    gl.GetVertexAttribiv(attr, GL_VERTEX_ATTRIB_ARRAY_STRIDE, &attrStride);
++    gl.GetVertexAttribiv(attr, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &attrBuffer);
++    gl.GetVertexAttribPointerv(attr, GL_VERTEX_ATTRIB_ARRAY_POINTER, &attrPointer);
++    const GLenum caps[] = { GL_BLEND, GL_SCISSOR_TEST, GL_DEPTH_TEST, GL_STENCIL_TEST,
++        GL_CULL_FACE, GL_DITHER, GL_SAMPLE_COVERAGE, GL_SAMPLE_ALPHA_TO_COVERAGE,
++        GL_POLYGON_OFFSET_FILL };
++    GLboolean enabledCaps[sizeof(caps) / sizeof(caps[0])];
++    for (size_t i = 0; i < sizeof(caps) / sizeof(caps[0]); ++i)
++        enabledCaps[i] = gl.IsEnabled(caps[i]);
++    gl.ActiveTexture(GL_TEXTURE0);
++    gl.GetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
++
++    GLuint vs = 0, fs = 0, p = 0, scratchTexture = 0, scratchFBO = 0, vbo = 0;
++    auto compile = [&](GLenum type, const char* text) -> GLuint {
++        GLuint shader = gl.CreateShader(type);
++        if (!shader)
++            return 0;
++        gl.ShaderSource(shader, 1, &text, nullptr);
++        gl.CompileShader(shader);
++        GLint ok = 0;
++        gl.GetShaderiv(shader, GL_COMPILE_STATUS, &ok);
++        if (!ok) {
++            gl.DeleteShader(shader);
++            return 0;
++        }
++        return shader;
++    };
++    bool attrChanged = false;
++    do {
++        vs = compile(GL_VERTEX_SHADER,
++            "attribute vec2 p; varying vec2 uv; void main(){ uv=(p+1.0)*0.5; gl_Position=vec4(p,0.,1.); }");
++        fs = compile(GL_FRAGMENT_SHADER,
++            "precision mediump float; varying vec2 uv; uniform sampler2D plane;"
++            "void main(){float v=texture2D(plane,uv).r;gl_FragColor=vec4(v,v,v,1.);}");
++        if (!vs || !fs) {
++            result.status = "luma_shader_compile_failed";
++            break;
++        }
++        p = gl.CreateProgram();
++        if (!p)
++            break;
++        gl.AttachShader(p, vs);
++        gl.AttachShader(p, fs);
++        gl.BindAttribLocation(p, attr, "p");
++        gl.LinkProgram(p);
++        GLint linked = 0;
++        gl.GetProgramiv(p, GL_LINK_STATUS, &linked);
++        if (!linked) {
++            result.status = "luma_shader_link_failed";
++            break;
++        }
++        gl.GenTextures(1, &scratchTexture);
++        gl.GenFramebuffers(1, &scratchFBO);
++        gl.GenBuffers(1, &vbo);
++        if (!scratchTexture || !scratchFBO || !vbo) {
++            result.status = "luma_allocation_failed";
++            break;
++        }
++        gl.BindTexture(GL_TEXTURE_2D, scratchTexture);
++        gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++        gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++        gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++        gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++        gl.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++        gl.BindFramebuffer(GL_FRAMEBUFFER, scratchFBO);
++        gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, scratchTexture, 0);
++        if (gl.CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
++            result.status = "luma_scratch_incomplete";
++            break;
++        }
++        gl.Viewport(0, 0, width, height);
++        gl.ColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
++        for (auto cap : caps)
++            gl.Disable(cap);
++        gl.UseProgram(p);
++        gl.BindTexture(GL_TEXTURE_2D, source);
++        gl.Uniform1i(gl.GetUniformLocation(p, "plane"), 0);
++        const GLfloat vertices[] = { -1,-1, 1,-1, -1,1, 1,1 };
++        gl.BindBuffer(GL_ARRAY_BUFFER, vbo);
++        gl.BufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
++        attrChanged = true;
++        gl.EnableVertexAttribArray(attr);
++        gl.VertexAttribPointer(attr, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
++        gl.DrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++        if (gl.GetError() != GL_NO_ERROR) {
++            result.status = "luma_draw_failed";
++            break;
++        }
++        result = readRGBA(gl, scratchFBO, 0, { 0, 0, width, height }, width, height);
++    } while (false);
++
++    if (attrChanged) {
++        gl.BindBuffer(GL_ARRAY_BUFFER, attrBuffer);
++        gl.VertexAttribPointer(attr, attrSize, attrType, attrNormalized, attrStride, attrPointer);
++        if (attrEnabled)
++            gl.EnableVertexAttribArray(attr);
++        else
++            gl.DisableVertexAttribArray(attr);
++    }
++    gl.BindBuffer(GL_ARRAY_BUFFER, arrayBuffer);
++    gl.UseProgram(program);
++    gl.BindFramebuffer(GL_FRAMEBUFFER, fbo);
++    gl.BindTexture(GL_TEXTURE_2D, texture);
++    gl.ActiveTexture(active);
++    gl.Viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
++    gl.ColorMask(mask[0], mask[1], mask[2], mask[3]);
++    for (size_t i = 0; i < sizeof(caps) / sizeof(caps[0]); ++i) {
++        if (enabledCaps[i])
++            gl.Enable(caps[i]);
++        else
++            gl.Disable(caps[i]);
++    }
++    if (vbo)
++        gl.DeleteBuffers(1, &vbo);
++    if (scratchFBO)
++        gl.DeleteFramebuffers(1, &scratchFBO);
++    if (scratchTexture)
++        gl.DeleteTextures(1, &scratchTexture);
++    if (p)
++        gl.DeleteProgram(p);
++    if (vs)
++        gl.DeleteShader(vs);
++    if (fs)
++        gl.DeleteShader(fs);
++    if (gl.GetError() != GL_NO_ERROR)
++        result.status = "luma_restore_or_probe_error";
++    return result;
++}
++
++
 +struct TextureCapture {
 +    GstGLMemory* memory;
 +    unsigned long long frame;
@@ -230,15 +405,20 @@ No runtime behavior change unless explicitly enabled; readback is a separate swi
 +    int height = gst_gl_memory_get_texture_height(memory);
 +    auto texture = gst_gl_memory_get_texture_id(memory);
 +    Pixels pixels;
-+    if (gst_gl_memory_get_texture_target(memory) == GST_GL_TEXTURE_TARGET_2D && texture)
++    const char* method = "direct_fbo";
++    if (gst_gl_memory_get_texture_target(memory) == GST_GL_TEXTURE_TARGET_2D && texture) {
 +        pixels = readRGBA(gl, 0, texture, { 0, 0, width, height }, width, height);
-+    else
++        if (!std::strcmp(pixels.status, "incomplete_fbo") && gst_gl_memory_get_texture_format(memory) == GST_GL_LUMINANCE) {
++            method = "sampled_luminance";
++            pixels = sampleLuminance(gl, texture, width, height);
++        }
++    } else
 +        pixels.status = "unsupported_texture_target";
 +    auto* renderer = reinterpret_cast<const char*>(gl.GetString(GL_RENDERER));
 +    auto* vendor = reinterpret_cast<const char*>(gl.GetString(GL_VENDOR));
-+    log("gst_texture_pixels", "frame=%llu plane=%u texture=%u context=%p fbo=%u width=%d height=%d status=%s pixels=%llu nonzero_rgb=%llu hash=%016llx sha256=%s renderer=\"%s\" vendor=\"%s\"",
-+        capture.frame, capture.plane, texture, static_cast<void*>(context), pixels.fbo, width, height, pixels.status,
-+        static_cast<unsigned long long>(pixels.count), static_cast<unsigned long long>(pixels.nonzeroRGB),
++    log("gst_texture_pixels", "frame=%llu plane=%u texture=%u context=%p fbo=%u width=%d height=%d method=%s status=%s pixels=%llu nonzero_rgb=%llu min_red=%u max_red=%u hash=%016llx sha256=%s renderer=\"%s\" vendor=\"%s\"",
++        capture.frame, capture.plane, texture, static_cast<void*>(context), pixels.fbo, width, height, method, pixels.status,
++        static_cast<unsigned long long>(pixels.count), static_cast<unsigned long long>(pixels.nonzeroRGB), pixels.minRed, pixels.maxRed,
 +        static_cast<unsigned long long>(pixels.hash), pixels.sha256[0] ? pixels.sha256.data() : "none", renderer ? renderer : "unknown", vendor ? vendor : "unknown");
 +}
 +inline unsigned long long traceSample(GstSample* sample)
@@ -332,18 +512,45 @@ No runtime behavior change unless explicitly enabled; readback is a separate swi
              gst_gl_sync_meta_wait_cpu(meta, context);
          }
      }
-@@ -304,6 +314,10 @@
+@@ -304,8 +314,36 @@
  {
      createBufferFromMappedFrameIfNeeded();
 
+-    if (m_buffer)
 +#if PLATFORM(WPE) && USE(GSTREAMER_GL)
 +    if (m_presentationNonce)
 +        NURA_PRESENTATION_EVENT("media_paint", "frame=%llu drawable=%d rect=%g,%g,%g,%g opacity=%g", m_presentationNonce, !!m_buffer, targetRect.x(), targetRect.y(), targetRect.width(), targetRect.height(), opacity);
 +#endif
-     if (m_buffer)
++    if (m_buffer) {
          m_buffer->paintToTextureMapper(textureMapper, targetRect, modelViewMatrix, opacity);
++#if PLATFORM(WPE) && USE(GSTREAMER_GL)
++        if (m_presentationNonce && NuraPresentation::readbackEnabled() && NuraPresentation::composition) {
++            static std::atomic<unsigned> captures { 0 };
++            if (NuraPresentation::take(captures, 16)) {
++                GLint fbo = 0, viewport[4] { };
++                glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fbo);
++                glGetIntegerv(GL_VIEWPORT, viewport);
++                // Current paint target may be an intermediate surface. Only
++                // compare it to export when actual target/ROI identity agrees.
++                auto roi = NuraPresentation::configuredROI(viewport[2], viewport[3]);
++                NuraPresentation::Pixels pixels;
++                pixels.status = "unidentified_paint_target";
++                if (fbo && !viewport[0] && !viewport[1]) {
++                    NuraPresentation::DirectGL gl;
++                    pixels = NuraPresentation::readRGBA(gl, fbo, 0, roi, viewport[2], viewport[3]);
++                }
++                NuraPresentation::log("media_paint_pixels", "frame=%llu fbo=%d viewport=%d,%d,%d,%d roi=%d,%d,%d,%d status=%s pixels=%llu nonzero_rgb=%llu sha256=%s",
++                    m_presentationNonce, fbo, viewport[0], viewport[1], viewport[2], viewport[3], roi.x, roi.y, roi.width, roi.height,
++                    pixels.status, static_cast<unsigned long long>(pixels.count), static_cast<unsigned long long>(pixels.nonzeroRGB),
++                    pixels.sha256[0] ? pixels.sha256.data() : "none");
++            }
++        }
++#endif
++    }
  }
-@@ -313,6 +327,10 @@
+
+ #if USE(SKIA)
+@@ -313,6 +351,10 @@
  {
      createBufferFromMappedFrameIfNeeded();
 

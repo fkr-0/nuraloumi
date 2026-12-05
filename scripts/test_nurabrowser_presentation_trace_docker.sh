@@ -3,11 +3,19 @@
 # No full build, no network, no device access, no changes to source checkout.
 set -eu
 archive=$(realpath "$1")
+# Optional, explicitly requested HOST GPU only; never use the SL101 here.
+node=${NURA_HOST_RENDER_NODE-}
+set --
+if [ -n "$node" ]; then
+    case "$node" in /dev/dri/renderD[0-9]*) ;; *) echo 'expected host render node' >&2; exit 2;; esac
+    test -c "$node"
+    set -- --device "$node"
+fi
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 image=sha256:e18040c4cd1ac5eaef09f3cc274d9e5047366e3bd3abd79ad7b053303d9cdb2c
 printf '%s  %s\n' f3284e19e47fcb5ac8c63c2e1c113dbd65b2423eb8a545f5b345707829004f56 "$archive" | sha256sum -c --status -
 printf "%s\n" "verified WPE 2.54.2 pinned archive f3284e19e47fcb5ac8c63c2e1c113dbd65b2423eb8a545f5b345707829004f56"
-docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
+docker run --rm --network none "$@" -e NURA_HOST_RENDER_NODE="$node" --user "$(id -u):$(id -g)" -e HOME=/tmp \
     -v "$root:/work:ro" -v "$archive:/source.tar.xz:ro" -w /work --entrypoint sh "$image" -eu -c '
 scratch=$(mktemp -d)
 export CI_WPE_DEPTH_PATCH=1 CI_WPE_LIVE_PATCH=0 CI_WPE_BASELINE_JIT=0 CI_WPE_PRESENTATION_TRACE=1
@@ -52,6 +60,16 @@ grep -q "status=ok pixels=64 nonzero_rgb=0 " "$scratch/readback.log"
 grep -q "status=ok pixels=64 nonzero_rgb=64 " "$scratch/readback.log"
 grep -q "renderer=\"llvmpipe" "$scratch/readback.log"
 cat "$scratch/readback.log"
+if [ -n "$NURA_HOST_RENDER_NODE" ]; then
+    g++ -std=c++20 -Wall -Wextra -Werror -I "$source/Source/WebCore/platform/graphics/gstreamer" \
+        scripts/fixtures/nurabrowser_i420_dmabuf_control.cpp \
+        $(pkg-config --cflags --libs gstreamer-gl-1.0 gstreamer-video-1.0 epoxy gbm libdrm) -o "$scratch/host-gpu"
+    unset LIBGL_ALWAYS_SOFTWARE EGL_PLATFORM
+    NURA_PRESENTATION_TRACE=1 NURA_PRESENTATION_READBACK=1 timeout 20s "$scratch/host-gpu" "$NURA_HOST_RENDER_NODE" > "$scratch/host-gpu.log" 2>&1 || { cat "$scratch/host-gpu.log"; exit 1; }
+    cat "$scratch/host-gpu.log"
+    test "$(grep -c "method=sampled_luminance status=ok" "$scratch/host-gpu.log")" = 12
+    test "$(grep -c "stage=plane_oracle_and_state .*result=pass" "$scratch/host-gpu.log")" = 4
+fi
 unset CI_WPE_PRESENTATION_TRACE
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p test_wpe_musl_producer_ci.py -v
 '

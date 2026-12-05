@@ -1,0 +1,137 @@
+verified WPE 2.54.2 pinned archive f3284e19e47fcb5ac8c63c2e1c113dbd65b2423eb8a545f5b345707829004f56
+checking file Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
+patching file Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
+checking file Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
+patching file Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
+checking file Source/WTF/wtf/NuraPresentationTrace.h
+checking file Source/WTF/wtf/NuraPresentationReadback.h
+checking file Source/WebCore/platform/graphics/gstreamer/NuraGstPresentationTrace.h
+checking file Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferVideo.h
+checking file Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferVideo.cpp
+checking file Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
+Hunk #2 succeeded at 608 (offset 24 lines).
+Hunk #3 succeeded at 643 (offset 24 lines).
+checking file Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
+Hunk #1 succeeded at 67 (offset 1 line).
+Hunk #2 succeeded at 279 (offset 47 lines).
+Hunk #3 succeeded at 318 (offset 47 lines).
+Hunk #4 succeeded at 414 (offset 47 lines).
+Hunk #5 succeeded at 608 (offset 47 lines).
+checking file Source/WebKit/UIProcess/wpe/AcceleratedBackingStore.cpp
+checking file Source/WebKit/WPEPlatform/wpe/wayland/WPEViewWayland.cpp
+checking file Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.h
+checking file Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
+patching file Source/WTF/wtf/NuraPresentationTrace.h
+patching file Source/WTF/wtf/NuraPresentationReadback.h
+patching file Source/WebCore/platform/graphics/gstreamer/NuraGstPresentationTrace.h
+patching file Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferVideo.h
+patching file Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferVideo.cpp
+patching file Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
+Hunk #2 succeeded at 608 (offset 24 lines).
+Hunk #3 succeeded at 643 (offset 24 lines).
+patching file Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
+Hunk #1 succeeded at 67 (offset 1 line).
+Hunk #2 succeeded at 279 (offset 47 lines).
+Hunk #3 succeeded at 318 (offset 47 lines).
+Hunk #4 succeeded at 414 (offset 47 lines).
+Hunk #5 succeeded at 608 (offset 47 lines).
+patching file Source/WebKit/UIProcess/wpe/AcceleratedBackingStore.cpp
+patching file Source/WebKit/WPEPlatform/wpe/wayland/WPEViewWayland.cpp
+patching file Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.h
+patching file Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
+depth=1
+live=0
+jit=0
+cmake_jit=OFF
+runtime_jit_default=OFF
+patch=0001-acceleratedsurface-depth-only-fallback.patch d78199b298fc751b5b4085e4ec14a956984ce00b3683ff81b4ed88d9deca089d
+patch=0004-texturemapper-repaint-discriminator.patch 5d5d87476da26267f977fd81254349b47eb5ad27eef21df33f940eac0f47693b
+patch=0005-presentation-boundary-trace.patch 87f6f8d66d538c1aa1963a6655aa3acc047da2bdcbc6a4c8c75970d62c8d6c92
+source profile options must be 0 or 1
+PASS real GLES2 texture: black/nonblack, changing hash, SHA256 and export FBO agree, framebuffer/pack restored, commit reuse, invalid ROI rejected
+NURA_PRESENTATION event=gst_sample mono_us=329022533159 pid=102 thread=0x555e8fe946b0 composition=0 frame=1 buffer=0x555e8e1291c0 pts_ns=0 duration_ns=18446744073709551615 format=RGBA width=8 height=8 memories=1 sync_meta=0
+NURA_PRESENTATION event=gst_memory mono_us=329022533206 pid=102 thread=0x555e8fe946b0 composition=0 frame=1 plane=0 kind=gl texture=1 target=1 format=6408 context=0x555e8e2baf50 stride=32
+NURA_PRESENTATION event=gst_sample mono_us=329022533241 pid=102 thread=0x555e8fe946b0 composition=0 frame=2 buffer=0x555e8e1291c0 pts_ns=1000000000 duration_ns=18446744073709551615 format=RGBA width=8 height=8 memories=1 sync_meta=0
+NURA_PRESENTATION event=gst_memory mono_us=329022533244 pid=102 thread=0x555e8fe946b0 composition=0 frame=2 plane=0 kind=gl texture=2 target=1 format=6408 context=0x555e8e2baf50 stride=32
+PASS real GLES2 texture: black/nonblack, changing hash, SHA256 and export FBO agree, framebuffer/pack restored, commit reuse, invalid ROI rejected
+NURA_PRESENTATION event=gst_sample mono_us=329022572315 pid=148 thread=0x563bf4281500 composition=0 frame=1 buffer=0x563bf25161c0 pts_ns=0 duration_ns=18446744073709551615 format=RGBA width=8 height=8 memories=1 sync_meta=0
+NURA_PRESENTATION event=gst_memory mono_us=329022572349 pid=148 thread=0x563bf4281500 composition=0 frame=1 plane=0 kind=gl texture=1 target=1 format=6408 context=0x563bf26a7f50 stride=32
+NURA_PRESENTATION event=gst_texture_pixels mono_us=329022572362 pid=148 thread=0x563bf4281500 composition=0 frame=1 plane=0 texture=1 context=0x563bf26a7f50 fbo=2 width=8 height=8 method=direct_fbo status=ok pixels=64 nonzero_rgb=0 min_red=0 max_red=0 hash=d219fe4d821f6d25 sha256=2c893cd47b6757133987906e00c55e6dcce3c567b9df9e7f91ffecd3604cc6a6 renderer="llvmpipe (LLVM 19.1.7, 256 bits)" vendor="Mesa"
+NURA_PRESENTATION event=gst_sample mono_us=329022572387 pid=148 thread=0x563bf4281500 composition=0 frame=2 buffer=0x563bf25161c0 pts_ns=1000000000 duration_ns=18446744073709551615 format=RGBA width=8 height=8 memories=1 sync_meta=0
+NURA_PRESENTATION event=gst_memory mono_us=329022572389 pid=148 thread=0x563bf4281500 composition=0 frame=2 plane=0 kind=gl texture=2 target=1 format=6408 context=0x563bf26a7f50 stride=32
+NURA_PRESENTATION event=gst_texture_pixels mono_us=329022572396 pid=148 thread=0x563bf4281500 composition=0 frame=2 plane=0 texture=2 context=0x563bf26a7f50 fbo=2 width=8 height=8 method=direct_fbo status=ok pixels=64 nonzero_rgb=64 min_red=100 max_red=100 hash=61259c7915efb125 sha256=38b51444847fe9f51987d5b7f9ec5a350f7dce78d93d67e0117081afd3fe2626 renderer="llvmpipe (LLVM 19.1.7, 256 bits)" vendor="Mesa"
+PASS real GLES2 texture: black/nonblack, changing hash, SHA256 and export FBO agree, framebuffer/pack restored, commit reuse, invalid ROI rejected
+WARNING: Kernel has no file descriptor comparison support: Operation not permitted
+NURA_PRESENTATION event=gst_sample mono_us=329023347222 pid=202 thread=0x55d9296e0820 composition=0 frame=1 buffer=0x55d929389860 pts_ns=0 duration_ns=18446744073709551615 format=I420 width=64 height=48 memories=3 sync_meta=0
+NURA_PRESENTATION event=gst_memory mono_us=329023347241 pid=202 thread=0x55d9296e0820 composition=0 frame=1 plane=0 kind=gl texture=1 target=1 format=6409 context=0x55d9293ccf50 stride=64
+NURA_PRESENTATION event=gst_texture_pixels mono_us=329023348036 pid=202 thread=0x55d9296e0820 composition=0 frame=1 plane=0 texture=1 context=0x55d9293ccf50 fbo=3 width=64 height=48 method=sampled_luminance status=ok pixels=3072 nonzero_rgb=3072 min_red=16 max_red=16 hash=e30f9f8c1e200325 sha256=3886f55b98334263d3c1e15ebe1801639f385ee69df38f9bf69f09399dc38bb4 renderer="Mesa Intel(R) Iris(R) Xe Graphics (RPL-P)" vendor="Intel"
+NURA_PRESENTATION event=gst_memory mono_us=329023348049 pid=202 thread=0x55d9296e0820 composition=0 frame=1 plane=1 kind=gl texture=2 target=1 format=6409 context=0x55d9293ccf50 stride=32
+NURA_PRESENTATION event=gst_texture_pixels mono_us=329023348583 pid=202 thread=0x55d9296e0820 composition=0 frame=1 plane=1 texture=2 context=0x55d9293ccf50 fbo=3 width=32 height=24 method=sampled_luminance status=ok pixels=768 nonzero_rgb=768 min_red=128 max_red=128 hash=c74485de66e19b25 sha256=25d2ff68c7f3c5b05935e103b0168086edda1fb40d01ed20fb6c81af1c7e695e renderer="Mesa Intel(R) Iris(R) Xe Graphics (RPL-P)" vendor="Intel"
+NURA_PRESENTATION event=gst_memory mono_us=329023348591 pid=202 thread=0x55d9296e0820 composition=0 frame=1 plane=2 kind=gl texture=3 target=1 format=6409 context=0x55d9293ccf50 stride=32
+NURA_PRESENTATION event=gst_texture_pixels mono_us=329023349072 pid=202 thread=0x55d9296e0820 composition=0 frame=1 plane=2 texture=3 context=0x55d9293ccf50 fbo=3 width=32 height=24 method=sampled_luminance status=ok pixels=768 nonzero_rgb=768 min_red=128 max_red=128 hash=c74485de66e19b25 sha256=25d2ff68c7f3c5b05935e103b0168086edda1fb40d01ed20fb6c81af1c7e695e renderer="Mesa Intel(R) Iris(R) Xe Graphics (RPL-P)" vendor="Intel"
+NURA_PRESENTATION event=gst_sample mono_us=329023357113 pid=202 thread=0x55d9296e0820 composition=0 frame=2 buffer=0x55d929389860 pts_ns=41666666 duration_ns=18446744073709551615 format=I420 width=64 height=48 memories=3 sync_meta=0
+NURA_PRESENTATION event=gst_memory mono_us=329023357126 pid=202 thread=0x55d9296e0820 composition=0 frame=2 plane=0 kind=gl texture=1 target=1 format=6409 context=0x55d9293ccf50 stride=64
+NURA_PRESENTATION event=gst_texture_pixels mono_us=329023357725 pid=202 thread=0x55d9296e0820 composition=0 frame=2 plane=0 texture=1 context=0x55d9293ccf50 fbo=3 width=64 height=48 method=sampled_luminance status=ok pixels=3072 nonzero_rgb=3072 min_red=100 max_red=100 hash=d673c26622ed4325 sha256=37a02563a1651bd4f6863d7c481986cf08068347baac6ce8b0a531e0f46a9895 renderer="Mesa Intel(R) Iris(R) Xe Graphics (RPL-P)" vendor="Intel"
+NURA_PRESENTATION event=gst_memory mono_us=329023357734 pid=202 thread=0x55d9296e0820 composition=0 frame=2 plane=1 kind=gl texture=2 target=1 format=6409 context=0x55d9293ccf50 stride=32
+NURA_PRESENTATION event=gst_texture_pixels mono_us=329023358242 pid=202 thread=0x55d9296e0820 composition=0 frame=2 plane=1 texture=2 context=0x55d9293ccf50 fbo=3 width=32 height=24 method=sampled_luminance status=ok pixels=768 nonzero_rgb=768 min_red=128 max_red=128 hash=c74485de66e19b25 sha256=25d2ff68c7f3c5b05935e103b0168086edda1fb40d01ed20fb6c81af1c7e695e renderer="Mesa Intel(R) Iris(R) Xe Graphics (RPL-P)" vendor="Intel"
+NURA_PRESENTATION event=gst_memory mono_us=329023358251 pid=202 thread=0x55d9296e0820 composition=0 frame=2 plane=2 kind=gl texture=3 target=1 format=6409 context=0x55d9293ccf50 stride=32
+NURA_PRESENTATION event=gst_texture_pixels mono_us=329023358723 pid=202 thread=0x55d9296e0820 composition=0 frame=2 plane=2 texture=3 context=0x55d9293ccf50 fbo=3 width=32 height=24 method=sampled_luminance status=ok pixels=768 nonzero_rgb=768 min_red=128 max_red=128 hash=c74485de66e19b25 sha256=25d2ff68c7f3c5b05935e103b0168086edda1fb40d01ed20fb6c81af1c7e695e renderer="Mesa Intel(R) Iris(R) Xe Graphics (RPL-P)" vendor="Intel"
+NURA_PRESENTATION event=gst_sample mono_us=329023361497 pid=202 thread=0x55d9296e0820 composition=0 frame=3 buffer=0x55d929389860 pts_ns=83333333 duration_ns=18446744073709551615 format=I420 width=64 height=48 memories=3 sync_meta=0
+NURA_PRESENTATION event=gst_memory mono_us=329023361511 pid=202 thread=0x55d9296e0820 composition=0 frame=3 plane=0 kind=gl texture=1 target=1 format=6409 context=0x55d9293ccf50 stride=64
+NURA_PRESENTATION event=gst_texture_pixels mono_us=329023362221 pid=202 thread=0x55d9296e0820 composition=0 frame=3 plane=0 texture=1 context=0x55d9293ccf50 fbo=3 width=64 height=48 method=sampled_luminance status=ok pixels=3072 nonzero_rgb=3072 min_red=170 max_red=170 hash=9a75fe19d5a31325 sha256=9b618edd2dc9ed737796f4ecdced5ee543a1fe4aba440850504c9e93513e80ba renderer="Mesa Intel(R) Iris(R) Xe Graphics (RPL-P)" vendor="Intel"
+NURA_PRESENTATION event=gst_memory mono_us=329023362234 pid=202 thread=0x55d9296e0820 composition=0 frame=3 plane=1 kind=gl texture=2 target=1 format=6409 context=0x55d9293ccf50 stride=32
+NURA_PRESENTATION event=gst_texture_pixels mono_us=329023362901 pid=202 thread=0x55d9296e0820 composition=0 frame=3 plane=1 texture=2 context=0x55d9293ccf50 fbo=3 width=32 height=24 method=sampled_luminance status=ok pixels=768 nonzero_rgb=768 min_red=128 max_red=128 hash=c74485de66e19b25 sha256=25d2ff68c7f3c5b05935e103b0168086edda1fb40d01ed20fb6c81af1c7e695e renderer="Mesa Intel(R) Iris(R) Xe Graphics (RPL-P)" vendor="Intel"
+NURA_PRESENTATION event=gst_memory mono_us=329023362925 pid=202 thread=0x55d9296e0820 composition=0 frame=3 plane=2 kind=gl texture=3 target=1 format=6409 context=0x55d9293ccf50 stride=32
+NURA_PRESENTATION event=gst_texture_pixels mono_us=329023363645 pid=202 thread=0x55d9296e0820 composition=0 frame=3 plane=2 texture=3 context=0x55d9293ccf50 fbo=3 width=32 height=24 method=sampled_luminance status=ok pixels=768 nonzero_rgb=768 min_red=128 max_red=128 hash=c74485de66e19b25 sha256=25d2ff68c7f3c5b05935e103b0168086edda1fb40d01ed20fb6c81af1c7e695e renderer="Mesa Intel(R) Iris(R) Xe Graphics (RPL-P)" vendor="Intel"
+NURA_PRESENTATION event=gst_sample mono_us=329023367938 pid=202 thread=0x55d9296e0820 composition=0 frame=4 buffer=0x55d929389860 pts_ns=125000000 duration_ns=18446744073709551615 format=I420 width=64 height=48 memories=3 sync_meta=0
+NURA_PRESENTATION event=gst_memory mono_us=329023367953 pid=202 thread=0x55d9296e0820 composition=0 frame=4 plane=0 kind=gl texture=1 target=1 format=6409 context=0x55d9293ccf50 stride=64
+NURA_PRESENTATION event=gst_texture_pixels mono_us=329023368856 pid=202 thread=0x55d9296e0820 composition=0 frame=4 plane=0 texture=1 context=0x55d9293ccf50 fbo=3 width=64 height=48 method=sampled_luminance status=ok pixels=3072 nonzero_rgb=3072 min_red=40 max_red=170 hash=cf627875d468ab25 sha256=34f3981bd1f9e36e11a4b6b03134179789b1d6f45cff065b393d23eed7113aa6 renderer="Mesa Intel(R) Iris(R) Xe Graphics (RPL-P)" vendor="Intel"
+NURA_PRESENTATION event=gst_memory mono_us=329023368866 pid=202 thread=0x55d9296e0820 composition=0 frame=4 plane=1 kind=gl texture=2 target=1 format=6409 context=0x55d9293ccf50 stride=32
+NURA_PRESENTATION event=gst_texture_pixels mono_us=329023369706 pid=202 thread=0x55d9296e0820 composition=0 frame=4 plane=1 texture=2 context=0x55d9293ccf50 fbo=3 width=32 height=24 method=sampled_luminance status=ok pixels=768 nonzero_rgb=768 min_red=96 max_red=96 hash=a10b5366e49d9b25 sha256=f4b8afd873e289fb4269601cee1d5f3af3734d33a1bb6dc3860edfa93cee7ebe renderer="Mesa Intel(R) Iris(R) Xe Graphics (RPL-P)" vendor="Intel"
+NURA_PRESENTATION event=gst_memory mono_us=329023369715 pid=202 thread=0x55d9296e0820 composition=0 frame=4 plane=2 kind=gl texture=3 target=1 format=6409 context=0x55d9293ccf50 stride=32
+NURA_PRESENTATION event=gst_texture_pixels mono_us=329023371508 pid=202 thread=0x55d9296e0820 composition=0 frame=4 plane=2 texture=3 context=0x55d9293ccf50 fbo=3 width=32 height=24 method=sampled_luminance status=ok pixels=768 nonzero_rgb=768 min_red=160 max_red=160 hash=5a86d6ac79ed9b25 sha256=bb144942a90c38c13cbc291bf0af9da11510523a6c43dbd22291bb5f88be36fd renderer="Mesa Intel(R) Iris(R) Xe Graphics (RPL-P)" vendor="Intel"
+renderer=Mesa Intel(R) Iris(R) Xe Graphics (RPL-P) version=OpenGL ES 2.0 Mesa 25.0.7-2+deb13u1 backend=drm
+dmabuf fourcc=34324241 modifier=0000000000000000 stride=256 offset=0 planes=1 fd=10
+stage=plane_oracle_and_state frame=0 result=pass
+stage=sampled_i420_oracle frame=0 fbo=2 nonzero_rgb=0 sha256=5e9d5b686a0c4122c77d69144a5874dcbbcd05c1b4717bb11d8d730cc17a6659
+stage=page_export frame=0 fbo=1 nonzero_rgb=0 sha256=5e9d5b686a0c4122c77d69144a5874dcbbcd05c1b4717bb11d8d730cc17a6659
+stage=sync frame=0 mechanism=egl_fence_client_wait no_exported_fence=1
+stage=independent_dmabuf_import frame=0 fbo=1 nonzero_rgb=0 sha256=5e9d5b686a0c4122c77d69144a5874dcbbcd05c1b4717bb11d8d730cc17a6659
+stage=plane_oracle_and_state frame=1 result=pass
+stage=sampled_i420_oracle frame=1 fbo=2 nonzero_rgb=3072 sha256=1d9ffea4cc2fa624a926128c7cbe348cf34bf912c711dd3d4cc5b9175b9e2d99
+stage=page_export frame=1 fbo=1 nonzero_rgb=3072 sha256=1d9ffea4cc2fa624a926128c7cbe348cf34bf912c711dd3d4cc5b9175b9e2d99
+stage=sync frame=1 mechanism=egl_fence_client_wait no_exported_fence=1
+stage=independent_dmabuf_import frame=1 fbo=1 nonzero_rgb=3072 sha256=1d9ffea4cc2fa624a926128c7cbe348cf34bf912c711dd3d4cc5b9175b9e2d99
+stage=plane_oracle_and_state frame=2 result=pass
+stage=sampled_i420_oracle frame=2 fbo=2 nonzero_rgb=3072 sha256=116bb111617b2944f63a07045bdcea5652a0f0b4d440b1982f5488fb15b3cc6d
+stage=page_export frame=2 fbo=1 nonzero_rgb=0 sha256=5e9d5b686a0c4122c77d69144a5874dcbbcd05c1b4717bb11d8d730cc17a6659
+stage=sync frame=2 mechanism=egl_fence_client_wait no_exported_fence=1
+stage=independent_dmabuf_import frame=2 fbo=1 nonzero_rgb=0 sha256=5e9d5b686a0c4122c77d69144a5874dcbbcd05c1b4717bb11d8d730cc17a6659
+stage=plane_oracle_and_state frame=3 result=pass
+stage=sampled_i420_oracle frame=3 fbo=2 nonzero_rgb=3072 sha256=41bcdeb46f43d599b67d5a2d4b405f7d2ef24422f8878d60a9a2d8416a6bc70a
+stage=page_export frame=3 fbo=1 nonzero_rgb=3072 sha256=41bcdeb46f43d599b67d5a2d4b405f7d2ef24422f8878d60a9a2d8416a6bc70a
+stage=sync frame=3 mechanism=egl_fence_client_wait no_exported_fence=1
+stage=independent_dmabuf_import frame=3 fbo=1 nonzero_rgb=3072 sha256=41bcdeb46f43d599b67d5a2d4b405f7d2ef24422f8878d60a9a2d8416a6bc70a
+PASS real host GPU I420 sampling, distinct page DMA-BUF and independent import; intentional page-black negative isolated
+test_arm64_kernel_must_not_be_mistaken_for_armv7_userspace (test_wpe_musl_producer_ci.WpeMuslProducerCiTests.test_arm64_kernel_must_not_be_mistaken_for_armv7_userspace) ... ok
+test_build_is_bounded_and_preserves_failure_status (test_wpe_musl_producer_ci.WpeMuslProducerCiTests.test_build_is_bounded_and_preserves_failure_status) ... ok
+test_build_shell_syntax_parses_without_docker (test_wpe_musl_producer_ci.WpeMuslProducerCiTests.test_build_shell_syntax_parses_without_docker) ... ok
+test_checkpoint_rejects_traversal_member (test_wpe_musl_producer_ci.WpeMuslProducerCiTests.test_checkpoint_rejects_traversal_member) ... skipped 'zstd required for archive smoke'
+test_checkpoint_round_trip_and_rejects_wrong_digest (test_wpe_musl_producer_ci.WpeMuslProducerCiTests.test_checkpoint_round_trip_and_rejects_wrong_digest) ... skipped 'zstd required for archive smoke'
+test_checkpoint_shell_syntax (test_wpe_musl_producer_ci.WpeMuslProducerCiTests.test_checkpoint_shell_syntax) ... ok
+test_diagnostics_survive_failure_but_candidate_is_success_only (test_wpe_musl_producer_ci.WpeMuslProducerCiTests.test_diagnostics_survive_failure_but_candidate_is_success_only) ... ok
+test_gpu_cache_gate_falsifies_disabled_or_missing_features (test_wpe_musl_producer_ci.WpeMuslProducerCiTests.test_gpu_cache_gate_falsifies_disabled_or_missing_features) ... ok
+test_gpu_media_is_mandatory_in_real_cmake_invocation (test_wpe_musl_producer_ci.WpeMuslProducerCiTests.test_gpu_media_is_mandatory_in_real_cmake_invocation) ... ok
+test_native_producer_requires_gpu_media_contract (test_wpe_musl_producer_ci.WpeMuslProducerCiTests.test_native_producer_requires_gpu_media_contract) ... ok
+test_never_pretends_candidate_is_deployable (test_wpe_musl_producer_ci.WpeMuslProducerCiTests.test_never_pretends_candidate_is_deployable) ... ok
+test_profile_matrix_and_fail_closed (test_wpe_musl_producer_ci.WpeMuslProducerCiTests.test_profile_matrix_and_fail_closed) ... ok
+test_real_arm64_host_executes_armv7_directly (test_wpe_musl_producer_ci.WpeMuslProducerCiTests.test_real_arm64_host_executes_armv7_directly) ... ok
+test_required_gst_factories_are_probed_before_build (test_wpe_musl_producer_ci.WpeMuslProducerCiTests.test_required_gst_factories_are_probed_before_build) ... ok
+test_resume_requires_exact_source_and_unqualified_state (test_wpe_musl_producer_ci.WpeMuslProducerCiTests.test_resume_requires_exact_source_and_unqualified_state) ... ok
+test_tegra2_baseline_jit_and_source_patches (test_wpe_musl_producer_ci.WpeMuslProducerCiTests.test_tegra2_baseline_jit_and_source_patches) ... ok
+test_timeout_interval_is_accepted_by_coreutils (test_wpe_musl_producer_ci.WpeMuslProducerCiTests.test_timeout_interval_is_accepted_by_coreutils) ... ok
+
+----------------------------------------------------------------------
+Ran 17 tests in 0.133s
+
+OK (skipped=2)
