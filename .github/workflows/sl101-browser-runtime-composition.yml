@@ -1,0 +1,141 @@
+name: SL101 browser runtime composition (unqualified)
+
+# Optional platform adapter. The ordinary WebKit build and generic app CI
+# never depend on this job or on SL101 artifacts.
+on:
+  workflow_run:
+    workflows: ["NuraBrowser WPE ARMv7 musl candidate"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      producer_run_id:
+        description: Exact successful WPE producer run ID
+        required: true
+        type: string
+      historical_control:
+        description: Rehearse exact old run 46558641057; no candidate upload
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: sl101-browser-composition-${{ github.event.workflow_run.id || inputs.producer_run_id }}
+  cancel-in-progress: false
+
+jobs:
+  compose:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'workflow_dispatch' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    env:
+      PRODUCER_RUN: ${{ github.event.workflow_run.id || inputs.producer_run_id }}
+      HISTORICAL_CONTROL: ${{ github.event_name == 'workflow_dispatch' && inputs.historical_control && '1' || '0' }}
+      PLATFORM_COMMIT: 318dcf450a523e486e33704d7b8cefdbea1ef432
+      PLATFORM_ASSET: https://github.com/fkr-0/sl101_linux/releases/download/ci-grate0098-inputs-v1/sl101-grate0098-ci-inputs.tar.gz
+      ARM_IMAGE: alpine@sha256:1d6c98b14f1e5d3f684835947bbd4b2188cd767e6b7e928e8ab35538be7099cd
+    steps:
+      - name: Fetch immutable platform-owned recipe
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: fkr-0/sl101_linux
+          ref: 318dcf450a523e486e33704d7b8cefdbea1ef432
+          path: platform-source
+          persist-credentials: false
+
+      - name: Test recipe and admit exact trusted producer
+        id: admit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C platform-source rev-parse HEAD)" = "$PLATFORM_COMMIT"
+          recipe=platform-source/performance/integration/browser-runtime
+          python3 -B -m unittest discover -s "$recipe" -p 'test_*.py'
+          [[ "$PRODUCER_RUN" =~ ^[1-9][0-9]{0,18}$ ]]
+          mkdir -p lane/wpe lane/results
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PRODUCER_RUN" > lane/run.json
+          flags=()
+          if [[ "$HISTORICAL_CONTROL" == 1 ]]; then flags+=(--historical); fi
+          source_sha=$(python3 -B "$recipe/ci_bundle.py" admit \
+            --run lane/run.json --run-id "$PRODUCER_RUN" "${flags[@]}")
+          artifact="nurabrowser-wpe-musl-unqualified-$source_sha"
+          gh run download "$PRODUCER_RUN" --repo "$GITHUB_REPOSITORY" \
+            --name "$artifact" --dir lane/wpe
+          printf 'source_sha=%s\nhistorical=%s\n' "$source_sha" "$HISTORICAL_CONTROL" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch sealed inputs and compose private ARMv7 root
+        shell: bash
+        run: |
+          set -euo pipefail
+          recipe=platform-source/performance/integration/browser-runtime
+          curl --fail --location --retry 3 --connect-timeout 20 --max-time 300 \
+            "$PLATFORM_ASSET" --output lane/platform.tar.gz
+          flags=()
+          if [[ "$HISTORICAL_CONTROL" == 1 ]]; then flags+=(--historical); fi
+          python3 -B "$recipe/ci_bundle.py" assemble \
+            --run lane/run.json --run-id "$PRODUCER_RUN" "${flags[@]}" \
+            --seed lane/platform.tar.gz --inputs lane/inputs --wpe lane/wpe \
+            --output lane/assembled --receipt lane/receipt.json
+
+      - name: Isolated ARMv7 loader, factories and matched decode
+        shell: bash
+        run: |
+          set -euo pipefail
+          recipe="$PWD/platform-source/performance/integration/browser-runtime"
+          docker pull --platform linux/arm/v7 "$ARM_IMAGE"
+          docker run --rm --pull=never --platform linux/arm/v7 --network none \
+            --read-only --cap-drop ALL --cap-add SYS_CHROOT --cap-add MKNOD --cap-add DAC_OVERRIDE \
+            --security-opt no-new-privileges --pids-limit 128 --memory 1g \
+            --tmpfs /candidate/tmp:rw,exec,size=128m --tmpfs /candidate/dev:rw,dev,size=4m \
+            -v "$PWD/lane/assembled/root:/candidate:ro" \
+            -v "$PWD/lane/inputs/fixture.mp4:/action.mp4:ro" \
+            -v "$PWD/lane/results:/results:rw" -v "$recipe/host-test.sh:/test.sh:ro" \
+            --entrypoint /bin/sh "$ARM_IMAGE" /test.sh synthetic 2>&1 | tee lane/results/run.log
+          python3 -B "$recipe/ci_bundle.py" finalize \
+            --output lane/assembled --receipt lane/receipt.json --results lane/results
+
+      - name: Package exact verified runtime (never historical control)
+        if: steps.admit.outputs.historical == '0'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir lane/dist
+          cp lane/receipt.json lane/assembled/host-acceptance.json
+          cp lane/inputs/publication.json lane/assembled/platform-publication.json
+          tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
+            -C lane/assembled -cf - root manifest.json base-lock.json \
+            host-acceptance.json platform-publication.json | gzip -n -6 \
+            > lane/dist/sl101-wpe-grate0098-unqualified.tar.gz
+          (cd lane/dist && sha256sum sl101-wpe-grate0098-unqualified.tar.gz > SHA256SUMS.txt)
+          cp lane/receipt.json lane/dist/receipt.json
+
+      - name: Upload combined nondeployable candidate
+        if: steps.admit.outputs.historical == '0'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sl101-wpe-grate0098-unqualified-${{ steps.admit.outputs.source_sha }}-${{ github.run_id }}
+          path: lane/dist/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - name: Retain diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sl101-composition-evidence-${{ github.run_id }}
+          path: |
+            lane/receipt.json
+            lane/results/
+          if-no-files-found: warn
+          retention-days: 14
