@@ -1,0 +1,196 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Native WPE live seeking acceptance</title>
+<video id="v" muted playsinline width="160" height="90"></video>
+<pre id="log"></pre>
+<script>
+"use strict";
+(async () => {
+    const mode = new URLSearchParams(location.search).get("mode");
+    const v = document.getElementById("v");
+    const cases = [];
+    const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+    const deadline = async (fn, ms, label) => {
+        const end = performance.now() + ms;
+        while (performance.now() < end) {
+            if (v.error) throw Error(label + ": media error " + v.error.code);
+            const value = fn();
+            if (value) return value;
+            await sleep(50);
+        }
+        throw Error(label + ": timeout");
+    };
+    const snapshot = () => ({
+        duration: String(v.duration), currentTime: v.currentTime, seeking: v.seeking,
+        readyState: v.readyState, ended: v.ended, ranges: Array.from(
+            {length:v.seekable.length}, (_,i) => [v.seekable.start(i), v.seekable.end(i)])
+    });
+    const windowNow = () => {
+        const s = snapshot();
+        const r = s.ranges[0];
+        return r && Number.isFinite(r[0]) && Number.isFinite(r[1]) && r[0]>=0 && r[1]>r[0] ? r : null;
+    };
+    const stage = async n => {
+        const r = await fetch("/stage",{method:"POST",body:JSON.stringify(n)});
+        if (!r.ok) throw Error("stage " + r.status);
+    };
+    const observe = async (name, action, required=true) => {
+        try {
+            const details = await action();
+            cases.push({name, required, pass:true, details});
+        } catch(e) {
+            cases.push({name, required, pass:false, error:String(e), state:snapshot()});
+        }
+        document.getElementById("log").textContent=JSON.stringify(cases,null,2);
+    };
+    const load = async src => {
+        v.pause(); v.srcObject=null; v.src=src; v.load();
+        await deadline(() => v.readyState>=1, 15000, "metadata");
+    };
+    const play = async () => {
+        await Promise.race([v.play(), sleep(8000).then(()=>{throw Error("play timeout")})]);
+    };
+    const seek = async (target, label) => {
+        let seeked=0;
+        const listener=()=>++seeked;
+        v.addEventListener("seeked",listener);
+        try {
+            const before=v.currentTime;
+            v.currentTime=target;
+            await deadline(()=>!v.seeking && (seeked || Math.abs(v.currentTime-before)>0.05 ||
+                Math.abs(target-before)<0.05),7000,label);
+            return {target,seeked,state:snapshot()};
+        } finally { v.removeEventListener("seeked",listener); }
+    };
+    const checkWithin = r => {
+        const current = windowNow() || r;
+        if (v.currentTime < current[0]-0.6 || v.currentTime > current[1]+0.6)
+            throw Error("seek outside advertised window " + JSON.stringify(snapshot()));
+    };
+    let initial;
+    await observe("native HLS metadata",async()=>{
+        await stage(0); await load("/live.m3u8"); await play();
+        return snapshot();
+    });
+    await observe("finite live interval",async()=>{
+        initial=await deadline(windowNow,12000,"finite interval");
+        if(v.duration!==Infinity) throw Error("expected infinite presentation duration");
+        return snapshot();
+    }, mode==="candidate");
+    await observe("lower and upper seek completion",async()=>{
+        if(!initial) throw Error("no finite live interval");
+        v.pause();
+        const low=await seek(initial[0]+0.25,"lower"); checkWithin(initial);
+        const high=await seek(initial[1]-0.25,"upper"); checkWithin(initial);
+        return {low,high};
+    }, mode==="candidate");
+    await observe("overlapping live seek settlement",async()=>{
+        const r=windowNow();
+        if(!r) throw Error("no live range");
+        v.pause();
+        let seeked=0;
+        const listener=()=>++seeked;
+        v.addEventListener("seeked",listener);
+        try {
+            const target=r[0]+(r[1]-r[0])*0.75;
+            v.currentTime=r[0]+(r[1]-r[0])*0.25;
+            v.currentTime=target;
+            await deadline(()=>!v.seeking && seeked>0,7000,"overlap");
+            if(Math.abs(v.currentTime-target)>1) throw Error("overlap settled wrong target");
+            return {target,seeked,state:snapshot()};
+        } finally {v.removeEventListener("seeked",listener);}
+    }, mode==="candidate");
+    await observe("sliding window",async()=>{
+        await stage(1); await play();
+        if(!initial) throw Error("no initial window");
+        const r=await deadline(()=>{const w=windowNow();return w&&w[0]>initial[0]+0.5?w:null},16000,"slide");
+        return {initial,current:r,state:snapshot()};
+    }, mode==="candidate");
+    await observe("outdated target and invalid target",async()=>{
+        const r=windowNow();
+        if(!r) throw Error("no live range");
+        v.pause();
+        const low=await seek(Math.max(0,r[0]-1),"old target"); checkWithin(r);
+        const high=await seek(r[1]+1,"future target"); checkWithin(r);
+        for(const target of [NaN,Infinity,-Infinity]){
+            let rejected=false;
+            try {v.currentTime=target;} catch(e){rejected=true;}
+            if(!rejected) throw Error("accepted nonfinite currentTime");
+        }
+        return {low,high};
+    }, mode==="candidate");
+    await observe("reverse seek capability and settlement",async()=>{
+        const r=windowNow();
+        if(!r) throw Error("no live range");
+        try {v.playbackRate=-1;} catch(e){return {supported:false,reason:String(e)};}
+        try {
+            if(v.playbackRate!==-1) return {supported:false,reason:"rate not applied"};
+            const s=await seek((r[0]+r[1])/2,"reverse");
+            checkWithin(r);
+            return {supported:true,result:s};
+        } finally { v.playbackRate=1; }
+    }, mode==="candidate");
+    await observe("ENDLIST and EOS",async()=>{
+        await stage(2); await play();
+        await deadline(()=>v.ended || Number.isFinite(v.duration),25000,"ENDLIST/EOS");
+        if(v.ended && windowNow() && v.duration===Infinity) throw Error("stale live range at EOS");
+        return snapshot();
+    },mode==="candidate");
+    await observe("same element reload to finite VOD",async()=>{
+        await load("/vod.m3u8");
+        await deadline(()=>Number.isFinite(v.duration)&&v.duration>=19,10000,"VOD duration");
+        const r=await deadline(windowNow,10000,"VOD seekable");
+        if(r[0]>0.1 || r[1]<19) throw Error("stale DVR window");
+        const s=await seek(10,"VOD seek");
+        if(Math.abs(v.currentTime-10)>1) throw Error("wrong VOD position");
+        return s;
+    });
+    await observe("redirected live load",async()=>{
+        await stage(0); await load("/redirect.m3u8"); await play();
+        if(mode==="candidate") await deadline(windowNow,12000,"redirected window");
+        return snapshot();
+    });
+    await observe("cancel and reset",async()=>{
+        v.pause();
+        const r=windowNow();
+        if(mode==="candidate" && !r) throw Error("no live range before cancel");
+        if(r) v.currentTime=r[0]+(r[1]-r[0])*0.5;
+        v.removeAttribute("src"); v.load();
+        await deadline(()=>v.readyState===0 && v.seekable.length===0 && !v.seeking,7000,"cancel");
+        return snapshot();
+    });
+    await observe("finite MSE control",async()=>{
+        const codec='video/mp4; codecs="avc1.42C01E"';
+        if(!window.MediaSource||!MediaSource.isTypeSupported(codec)) throw Error("MSE codec unavailable");
+        const ms=new MediaSource(), url=URL.createObjectURL(ms);
+        try {
+            v.src=url; v.load();
+            await deadline(()=>ms.readyState==="open",8000,"MSE source open");
+            const sb=ms.addSourceBuffer(codec);
+            sb.appendBuffer(await (await fetch("/mse.mp4")).arrayBuffer());
+            await deadline(()=>!sb.updating,10000,"MSE append");
+            ms.endOfStream();
+            await deadline(()=>Number.isFinite(v.duration)&&v.duration>=19,10000,"MSE duration");
+            return snapshot();
+        } finally {v.removeAttribute("src");v.load();URL.revokeObjectURL(url);}
+    });
+    await observe("MediaStream control",async()=>{
+        const c=document.createElement("canvas");c.width=16;c.height=16;
+        if(!c.captureStream) throw Error("canvas capture unavailable");
+        const stream=c.captureStream(10);
+        try {
+            v.srcObject=stream;
+            c.getContext("2d").fillRect(0,0,16,16);
+            await play();
+            if(v.seekable.length!==0) throw Error("MediaStream falsely seekable");
+            return snapshot();
+        } finally {v.pause();stream.getTracks().forEach(t=>t.stop());v.srcObject=null;v.load();}
+    });
+    const result={mode,complete:true,pass:cases.every(c=>!c.required||c.pass),cases};
+    await fetch("/report",{method:"POST",body:JSON.stringify(result)});
+})().catch(async e=>{
+    await fetch("/report",{method:"POST",body:JSON.stringify({
+        mode:new URLSearchParams(location.search).get("mode"),complete:false,pass:false,error:String(e)
+    })});
+});
+</script>

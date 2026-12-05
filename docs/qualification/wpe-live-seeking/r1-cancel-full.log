@@ -1,0 +1,7 @@
+patching file Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.h
+patching file Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
+idle no-op preserved: 1
+loaded no-op preserved: 1 allowed=1 invalidations=0 transitions=0
+active cancellation invalidates: 1
+cancel lifecycle negative exit= 0
+R2: synchronized admission observation present; no new state query in eligibility
