@@ -1,0 +1,4 @@
+checking file browser-guarded.sh
+patching file browser-guarded.sh
+patching file browser-guarded.sh
+PASS exact captured launcher equivalence; reverse restores original
