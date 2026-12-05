@@ -6,7 +6,7 @@ on:
   workflow_run:
     workflows: ["NuraBrowser WPE ARMv7 musl candidate"]
     types: [completed]
-    branches: [main]
+    branches: [main, ci/presentation-boundary-20261205]
   workflow_dispatch:
     inputs:
       producer_run_id:
@@ -15,6 +15,12 @@ on:
         type: string
       historical_control:
         description: Rehearse exact old run 46558641057; no candidate upload
+        required: false
+        type: boolean
+        default: false
+
+      presentation_diagnostic:
+        description: Admit only approved presentation producer 47464892907
         required: false
         type: boolean
         default: false
@@ -33,13 +39,18 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.event == 'workflow_dispatch' &&
-       github.event.workflow_run.head_repository.full_name == github.repository)
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       (github.event.workflow_run.head_branch == 'main' ||
+        (github.event.workflow_run.head_branch == 'ci/presentation-boundary-20261205' &&
+         format('{0}', github.event.workflow_run.id) == '47464892907' &&
+         github.event.workflow_run.head_sha == 'fc8a5242284fc6b3c571c76af9f4ee1d0a037223')))
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     env:
       PRODUCER_RUN: ${{ github.event.workflow_run.id || inputs.producer_run_id }}
       HISTORICAL_CONTROL: ${{ github.event_name == 'workflow_dispatch' && inputs.historical_control && '1' || '0' }}
-      PLATFORM_COMMIT: 318dcf450a523e486e33704d7b8cefdbea1ef432
+      PRESENTATION_DIAGNOSTIC: ${{ ((github.event_name == 'workflow_dispatch' && inputs.presentation_diagnostic) || (github.event_name == 'workflow_run' && format('{0}', github.event.workflow_run.id) == '47464892907')) && '1' || '0' }}
+      PLATFORM_COMMIT: 92d1ae4d8b5b13033aa41675960cb025d0fe00a8
       PLATFORM_ASSET: https://github.com/fkr-0/sl101_linux/releases/download/ci-grate0098-inputs-v1/sl101-grate0098-ci-inputs.tar.gz
       ARM_IMAGE: alpine@sha256:1d6c98b14f1e5d3f684835947bbd4b2188cd767e6b7e928e8ab35538be7099cd
     steps:
@@ -47,7 +58,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: fkr-0/sl101_linux
-          ref: 318dcf450a523e486e33704d7b8cefdbea1ef432
+          ref: 92d1ae4d8b5b13033aa41675960cb025d0fe00a8
           path: platform-source
           persist-credentials: false
 
@@ -66,12 +77,13 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PRODUCER_RUN" > lane/run.json
           flags=()
           if [[ "$HISTORICAL_CONTROL" == 1 ]]; then flags+=(--historical); fi
+          if [[ "$PRESENTATION_DIAGNOSTIC" == 1 ]]; then flags+=(--diagnostic); fi
           source_sha=$(python3 -B "$recipe/ci_bundle.py" admit \
             --run lane/run.json --run-id "$PRODUCER_RUN" "${flags[@]}")
           artifact="nurabrowser-wpe-musl-unqualified-$source_sha"
           gh run download "$PRODUCER_RUN" --repo "$GITHUB_REPOSITORY" \
             --name "$artifact" --dir lane/wpe
-          printf 'source_sha=%s\nhistorical=%s\n' "$source_sha" "$HISTORICAL_CONTROL" >> "$GITHUB_OUTPUT"
+          printf 'source_sha=%s\nhistorical=%s\ndiagnostic=%s\n' "$source_sha" "$HISTORICAL_CONTROL" "$PRESENTATION_DIAGNOSTIC" >> "$GITHUB_OUTPUT"
 
       - name: Fetch sealed inputs and compose private ARMv7 root
         shell: bash
@@ -82,6 +94,7 @@ jobs:
             "$PLATFORM_ASSET" --output lane/platform.tar.gz
           flags=()
           if [[ "$HISTORICAL_CONTROL" == 1 ]]; then flags+=(--historical); fi
+          if [[ "$PRESENTATION_DIAGNOSTIC" == 1 ]]; then flags+=(--diagnostic); fi
           python3 -B "$recipe/ci_bundle.py" assemble \
             --run lane/run.json --run-id "$PRODUCER_RUN" "${flags[@]}" \
             --seed lane/platform.tar.gz --inputs lane/inputs --wpe lane/wpe \
@@ -110,20 +123,22 @@ jobs:
         run: |
           set -euo pipefail
           mkdir lane/dist
+          archive=sl101-wpe-grate0098-unqualified.tar.gz
+          if [[ "$PRESENTATION_DIAGNOSTIC" == 1 ]]; then archive=sl101-wpe-grate0098-presentation-diagnostic-unqualified.tar.gz; fi
           cp lane/receipt.json lane/assembled/host-acceptance.json
           cp lane/inputs/publication.json lane/assembled/platform-publication.json
           tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
             -C lane/assembled -cf - root manifest.json base-lock.json \
             host-acceptance.json platform-publication.json | gzip -n -6 \
-            > lane/dist/sl101-wpe-grate0098-unqualified.tar.gz
-          (cd lane/dist && sha256sum sl101-wpe-grate0098-unqualified.tar.gz > SHA256SUMS.txt)
+            > "lane/dist/$archive"
+          (cd lane/dist && sha256sum "$archive" > SHA256SUMS.txt)
           cp lane/receipt.json lane/dist/receipt.json
 
       - name: Upload combined nondeployable candidate
         if: steps.admit.outputs.historical == '0'
         uses: actions/upload-artifact@v4
         with:
-          name: sl101-wpe-grate0098-unqualified-${{ steps.admit.outputs.source_sha }}-${{ github.run_id }}
+          name: sl101-wpe-grate0098-${{ steps.admit.outputs.diagnostic == '1' && 'presentation-diagnostic-' || '' }}unqualified-${{ steps.admit.outputs.source_sha }}-${{ github.run_id }}
           path: lane/dist/
           if-no-files-found: error
           retention-days: 7
