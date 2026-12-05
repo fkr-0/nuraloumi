@@ -85,6 +85,16 @@ configure_webcodecs_compatibility(WebKitWebView *view, GError **error)
  * frame counter deliberately remains null when the browser lacks its API. */
 static const char media_probe_script[] =
     "(() => { const v=document.querySelector('video');"
+    "if(!window.__nuraC2State){const t={seq:0,events:[]};"
+    "window.__nuraC2State=t;"
+    "const types=['play','pause','seeking','seeked','playing','waiting',"
+    "'stalled','canplay','loadedmetadata','error','ended'];"
+    "types.forEach((name,index)=>document.addEventListener(name,e=>{"
+    "const x=e.target;if(x!==document.querySelector('video'))return;"
+    "t.events.push([++t.seq,index+1,Math.round(performance.now()),"
+    "Number.isFinite(x.currentTime)?x.currentTime:null,!!x.paused,"
+    "x.readyState,!!x.seeking]);if(t.events.length>12)t.events.shift()"
+    "},true))}"
     "const m=typeof MediaSource !== 'undefined';"
     "const codec='video/mp4; codecs=\"avc1.42E01E, mp4a.40.2\"';"
     "const h=v ? v.canPlayType('application/vnd.apple.mpegurl') : '';"
@@ -111,6 +121,9 @@ static const char media_probe_script[] =
     "playingEvent:!!(v && v.__nuraC2.playing),"
     "currentTime:v ? v.currentTime : null,"
     "presentedFrames:f ? f.totalVideoFrames : null,"
+    "totalVideoFrames:f ? f.totalVideoFrames : null,"
+    "stateEventsDropped:window.__nuraC2State.seq-window.__nuraC2State.events.length,"
+    "stateEvents:window.__nuraC2State.events,"
     "droppedVideoFrames:f ? f.droppedVideoFrames : null,"
     "seeking:!!(v && v.seeking),seekableRanges:v ? v.seekable.length : 0,"
     "seekableStart:v && v.seekable.length ? v.seekable.start(0) : null,"
@@ -138,12 +151,13 @@ sanitize_media_probe_json(const char *json)
     };
     static const char * const numbers[] = {
         "videoCount", "monotonicMs", "readyState", "networkState",
-        "currentTime", "presentedFrames", "droppedVideoFrames",
+        "currentTime", "presentedFrames", "totalVideoFrames", "droppedVideoFrames",
+        "stateEventsDropped",
         "seekableRanges", "seekableStart", "seekableEnd", "bufferedRanges",
         "volume", "duration", "videoWidth", "videoHeight", "audioTrackCount",
         "audioDecodedBytes", "bufferedAhead", "iframeCount", "audioCount"
     };
-    if (!json || strlen(json) >= 2048)
+    if (!json || strlen(json) >= 4096)
         return NULL;
     g_autoptr(JsonParser) parser = json_parser_new();
     if (!json_parser_load_from_data(parser, json, -1, NULL))
@@ -152,7 +166,7 @@ sanitize_media_probe_json(const char *json)
     if (!root || !JSON_NODE_HOLDS_OBJECT(root))
         return NULL;
     JsonObject *object = json_node_get_object(root);
-    if (json_object_get_size(object) != G_N_ELEMENTS(booleans) + G_N_ELEMENTS(numbers))
+    if (json_object_get_size(object) != G_N_ELEMENTS(booleans) + G_N_ELEMENTS(numbers) + 1)
         return NULL;
     for (guint i = 0; i < G_N_ELEMENTS(booleans); i++) {
         JsonNode *node = json_object_get_member(object, booleans[i]);
@@ -173,6 +187,60 @@ sanitize_media_probe_json(const char *json)
             return NULL;
         if (!isfinite(json_node_get_double(node)))
             return NULL;
+    }
+    /* State event tuple: sequence, kind (1..11), monotonic milliseconds,
+     * media seconds (or null), paused, readyState, seeking. Replay the last
+     * twelve events every poll; consumers deduplicate by document/sequence.
+     * The cumulative eviction counter identifies gaps. Never log page text. */
+    JsonNode *events_node = json_object_get_member(object, "stateEvents");
+    if (!events_node || !JSON_NODE_HOLDS_ARRAY(events_node))
+        return NULL;
+    JsonArray *events = json_node_get_array(events_node);
+    if (json_array_get_length(events) > 12)
+        return NULL;
+    JsonNode *evicted = json_object_get_member(object, "stateEventsDropped");
+    if (!JSON_NODE_HOLDS_VALUE(evicted) ||
+        json_node_get_value_type(evicted) != G_TYPE_INT64)
+        return NULL;
+    gint64 previous = json_node_get_int(evicted);
+    if (previous < 0 || previous > G_GINT64_CONSTANT(9007199254740980))
+        return NULL;
+    gint64 previous_time = -1;
+    for (guint i = 0; i < json_array_get_length(events); i++) {
+        JsonNode *entry = json_array_get_element(events, i);
+        if (!JSON_NODE_HOLDS_ARRAY(entry))
+            return NULL;
+        JsonArray *tuple = json_node_get_array(entry);
+        if (json_array_get_length(tuple) != 7)
+            return NULL;
+        for (guint j = 0; j < 7; j++) {
+            JsonNode *field = json_array_get_element(tuple, j);
+            if (j == 3 && JSON_NODE_HOLDS_NULL(field))
+                continue;
+            if (!JSON_NODE_HOLDS_VALUE(field))
+                return NULL;
+            GType type = json_node_get_value_type(field);
+            if (j == 4 || j == 6) {
+                if (type != G_TYPE_BOOLEAN)
+                    return NULL;
+            } else if (j == 3) {
+                if ((type != G_TYPE_INT64 && type != G_TYPE_DOUBLE) ||
+                    !isfinite(json_node_get_double(field)) ||
+                    json_node_get_double(field) < 0)
+                    return NULL;
+            } else if (type != G_TYPE_INT64) {
+                return NULL;
+            }
+        }
+        gint64 seq = json_array_get_int_element(tuple, 0);
+        gint64 kind = json_array_get_int_element(tuple, 1);
+        gint64 stamp = json_array_get_int_element(tuple, 2);
+        gint64 ready = json_array_get_int_element(tuple, 5);
+        if (seq != previous + 1 || kind < 1 || kind > 11 ||
+            stamp < 0 || stamp < previous_time || ready < 0 || ready > 4)
+            return NULL;
+        previous = seq;
+        previous_time = stamp;
     }
     return json_to_string(root, FALSE);
 }
