@@ -25,6 +25,12 @@ on:
         type: boolean
         default: false
 
+      media_followup_diagnostic:
+        description: Admit reviewed W7/W8 profile from explicit successful producer run
+        required: false
+        type: boolean
+        default: false
+
 permissions:
   contents: read
   actions: read
@@ -50,7 +56,8 @@ jobs:
       PRODUCER_RUN: ${{ github.event.workflow_run.id || inputs.producer_run_id }}
       HISTORICAL_CONTROL: ${{ github.event_name == 'workflow_dispatch' && inputs.historical_control && '1' || '0' }}
       PRESENTATION_DIAGNOSTIC: ${{ ((github.event_name == 'workflow_dispatch' && inputs.presentation_diagnostic) || (github.event_name == 'workflow_run' && format('{0}', github.event.workflow_run.id) == '47464892907')) && '1' || '0' }}
-      PLATFORM_COMMIT: 92d1ae4d8b5b13033aa41675960cb025d0fe00a8
+      MEDIA_FOLLOWUP_DIAGNOSTIC: ${{ github.event_name == 'workflow_dispatch' && inputs.media_followup_diagnostic && '1' || '0' }}
+      PLATFORM_COMMIT: 2ece81c1cf7dc7d91c1a8025e038d3aa8e22fc52
       PLATFORM_ASSET: https://github.com/fkr-0/sl101_linux/releases/download/ci-grate0098-inputs-v1/sl101-grate0098-ci-inputs.tar.gz
       ARM_IMAGE: alpine@sha256:1d6c98b14f1e5d3f684835947bbd4b2188cd767e6b7e928e8ab35538be7099cd
       # Exact ARM64 manifest of tonistiigi/binfmt:qemu-v9.2.2. Only arm is registered.
@@ -103,7 +110,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: fkr-0/sl101_linux
-          ref: 92d1ae4d8b5b13033aa41675960cb025d0fe00a8
+          ref: 2ece81c1cf7dc7d91c1a8025e038d3aa8e22fc52
           path: platform-source
           persist-credentials: false
 
@@ -123,12 +130,13 @@ jobs:
           flags=()
           if [[ "$HISTORICAL_CONTROL" == 1 ]]; then flags+=(--historical); fi
           if [[ "$PRESENTATION_DIAGNOSTIC" == 1 ]]; then flags+=(--diagnostic); fi
+          if [[ "$MEDIA_FOLLOWUP_DIAGNOSTIC" == 1 ]]; then flags+=(--followup); fi
           source_sha=$(python3 -B "$recipe/ci_bundle.py" admit \
             --run lane/run.json --run-id "$PRODUCER_RUN" "${flags[@]}")
           artifact="nurabrowser-wpe-musl-unqualified-$source_sha"
           gh run download "$PRODUCER_RUN" --repo "$GITHUB_REPOSITORY" \
             --name "$artifact" --dir lane/wpe
-          printf 'source_sha=%s\nhistorical=%s\ndiagnostic=%s\n' "$source_sha" "$HISTORICAL_CONTROL" "$PRESENTATION_DIAGNOSTIC" >> "$GITHUB_OUTPUT"
+          printf 'source_sha=%s\nhistorical=%s\ndiagnostic=%s\nfollowup=%s\n' "$source_sha" "$HISTORICAL_CONTROL" "$PRESENTATION_DIAGNOSTIC" "$MEDIA_FOLLOWUP_DIAGNOSTIC" >> "$GITHUB_OUTPUT"
 
       - name: Fetch sealed inputs and compose private ARMv7 root
         shell: bash
@@ -140,6 +148,7 @@ jobs:
           flags=()
           if [[ "$HISTORICAL_CONTROL" == 1 ]]; then flags+=(--historical); fi
           if [[ "$PRESENTATION_DIAGNOSTIC" == 1 ]]; then flags+=(--diagnostic); fi
+          if [[ "$MEDIA_FOLLOWUP_DIAGNOSTIC" == 1 ]]; then flags+=(--followup); fi
           python3 -B "$recipe/ci_bundle.py" assemble \
             --run lane/run.json --run-id "$PRODUCER_RUN" "${flags[@]}" \
             --seed lane/platform.tar.gz --inputs lane/inputs --wpe lane/wpe \
@@ -171,6 +180,7 @@ jobs:
           mkdir lane/dist
           archive=sl101-wpe-grate0098-unqualified.tar.gz
           if [[ "$PRESENTATION_DIAGNOSTIC" == 1 ]]; then archive=sl101-wpe-grate0098-presentation-diagnostic-unqualified.tar.gz; fi
+          if [[ "$MEDIA_FOLLOWUP_DIAGNOSTIC" == 1 ]]; then archive=sl101-wpe-grate0098-media-followup-diagnostic-unqualified.tar.gz; fi
           cp lane/receipt.json lane/assembled/host-acceptance.json
           cp lane/inputs/publication.json lane/assembled/platform-publication.json
           tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
@@ -184,7 +194,7 @@ jobs:
         if: steps.admit.outputs.historical == '0'
         uses: actions/upload-artifact@v4
         with:
-          name: sl101-wpe-grate0098-${{ steps.admit.outputs.diagnostic == '1' && 'presentation-diagnostic-' || '' }}unqualified-${{ steps.admit.outputs.source_sha }}-${{ github.run_id }}
+          name: sl101-wpe-grate0098-${{ steps.admit.outputs.followup == '1' && 'media-followup-diagnostic-' || steps.admit.outputs.diagnostic == '1' && 'presentation-diagnostic-' || '' }}unqualified-${{ steps.admit.outputs.source_sha }}-${{ github.run_id }}
           path: lane/dist/
           if-no-files-found: error
           retention-days: 7
