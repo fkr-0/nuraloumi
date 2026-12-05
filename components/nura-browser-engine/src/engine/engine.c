@@ -42,6 +42,41 @@ static gboolean on_load_failed(WebKitWebView *view, WebKitLoadEvent stage,
 static void on_load_changed(WebKitWebView *view, WebKitLoadEvent stage,
                             gpointer user_data);
 
+/* WPE 2.54's GStreamer WebCodecs decoder can crash on some ARMv7 media
+ * capability probes (VideoDecoder.isConfigSupported -> gst_caps_set_simple).
+ * Keep the workaround opt-in until a matching WebKit/GStreamer fix lands;
+ * ordinary HTML video, MSE and HLS must remain available. */
+static gboolean
+configure_webcodecs_compatibility(WebKitWebView *view, GError **error)
+{
+    const char *disable_video = g_getenv("NURA_DISABLE_WEB_CODECS_VIDEO");
+    if (!disable_video || g_strcmp0(disable_video, "0") == 0)
+        return TRUE;
+    if (g_strcmp0(disable_video, "1") != 0) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                            "NURA_DISABLE_WEB_CODECS_VIDEO must be 0 or 1");
+        return FALSE;
+    }
+
+    g_autoptr(WebKitFeatureList) features = webkit_settings_get_all_features();
+    WebKitFeature *video = features ?
+        webkit_feature_list_find(features, "WebCodecsVideo") : NULL;
+    WebKitSettings *settings = webkit_web_view_get_settings(view);
+    if (!video || !settings) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+                            "WPE does not expose the WebCodecsVideo feature");
+        return FALSE;
+    }
+    webkit_settings_set_feature_enabled(settings, video, FALSE);
+    if (webkit_settings_get_feature_enabled(settings, video)) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                            "WebCodecsVideo could not be disabled");
+        return FALSE;
+    }
+    g_message("NuraBrowser: WebCodecsVideo disabled for ARMv7 media compatibility");
+    return TRUE;
+}
+
 static void
 request_stop(NuraBrowserEngine *engine, int result)
 {
@@ -63,6 +98,8 @@ activate_webkit_tab(WebKitWebView *old, WebKitWebView *next,
                     gpointer user_data, GError **error)
 {
     NuraBrowserEngine *engine = user_data;
+    if (!configure_webcodecs_compatibility(next, error))
+        return FALSE;
     WPEView *old_wpe = webkit_web_view_get_wpe_view(old);
     WPEView *new_wpe = webkit_web_view_get_wpe_view(next);
     if (!old_wpe || !new_wpe) {
@@ -380,6 +417,11 @@ nurabrowser_engine_run(const NuraBrowserOptions *options)
                                                        NULL));
     if (!engine.context.view) {
         g_printerr("nura-browser: WebKitWebView construction failed\n");
+        goto done;
+    }
+
+    if (!configure_webcodecs_compatibility(engine.context.view, &error)) {
+        g_printerr("nura-browser: media compatibility: %s\n", error->message);
         goto done;
     }
 

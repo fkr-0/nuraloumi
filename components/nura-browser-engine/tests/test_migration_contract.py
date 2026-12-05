@@ -30,6 +30,17 @@ class BrowserMigrationContract(unittest.TestCase):
         self.assertIn("BrowserUi", app)
         self.assertNotIn("gtk::", app)
 
+    def test_webcodecs_fallback_is_opt_in_and_applied_before_navigation(self):
+        engine = (ROOT / 'src/engine/engine.c').read_text()
+        self.assertIn('g_getenv("NURA_DISABLE_WEB_CODECS_VIDEO")', engine)
+        self.assertIn('g_strcmp0(disable_video, "0") == 0', engine)
+        self.assertIn('g_strcmp0(disable_video, "1") != 0', engine)
+        self.assertIn('webkit_feature_list_find(features, "WebCodecsVideo")', engine)
+        self.assertIn('webkit_settings_set_feature_enabled(settings, video, FALSE)', engine)
+        self.assertLess(engine.index('configure_webcodecs_compatibility(engine.context.view, &error)'),
+                        engine.index('webkit_web_view_load_uri(engine.context.view, options->url)'))
+        self.assertIn('if (!configure_webcodecs_compatibility(next, error))', engine)
+
     def test_native_tab_state_and_persistent_bookmarks(self):
         navigation = (ROOT / "src/navigation/navigation.c").read_text()
         state = (ROOT / "src/bookmarks/bookmarks.c").read_text()
