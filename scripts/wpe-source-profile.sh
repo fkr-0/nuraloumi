@@ -7,7 +7,8 @@ case "$mode" in plan|apply) ;; *) echo 'invalid source profile operation' >&2; e
 depth=${CI_WPE_DEPTH_PATCH-1}
 live=${CI_WPE_LIVE_PATCH-0}
 jit=${CI_WPE_BASELINE_JIT-0}
-for value in "$depth" "$live" "$jit"; do
+presentation=${CI_WPE_PRESENTATION_TRACE-0}
+for value in "$depth" "$live" "$jit" "$presentation"; do
   case "$value" in 0|1) ;; *) echo 'source profile options must be 0 or 1' >&2; exit 2;; esac
 done
 if [ "$jit" = 1 ]; then jit_cmake=ON; else jit_cmake=OFF; fi
@@ -29,3 +30,6 @@ select_patch "$jit" 0003-jsc-reenable-armv7-baseline-jit.patch "${3:-}"
 
 # Diagnostic instrumentation is compiled independently; both runtime switches default off.
 select_patch 1 0004-texturemapper-repaint-discriminator.patch "${3:-}"
+
+# Diagnostic candidate only; preserve the normal source-profile hash.
+select_patch "$presentation" 0005-presentation-boundary-trace.patch "${3:-}"
