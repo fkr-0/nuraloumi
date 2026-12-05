@@ -85,16 +85,27 @@ configure_webcodecs_compatibility(WebKitWebView *view, GError **error)
  * frame counter deliberately remains null when the browser lacks its API. */
 static const char media_probe_script[] =
     "(() => { const v=document.querySelector('video');"
-    "if(!window.__nuraC2State){const t={seq:0,events:[]};"
-    "window.__nuraC2State=t;"
+    "if(!window.__nuraC2State){"
+    "const t={seq:0,events:[],bound:new WeakSet(),seen:new WeakSet(),"
+    "lastVideo:null,lastState:null};window.__nuraC2State=t;"
     "const types=['play','pause','seeking','seeked','playing','waiting',"
     "'stalled','canplay','loadedmetadata','error','ended'];"
-    "types.forEach((name,index)=>document.addEventListener(name,e=>{"
-    "const x=e.target;if(x!==document.querySelector('video'))return;"
-    "t.events.push([++t.seq,index+1,Math.round(performance.now()),"
+    "t.record=(x,kind)=>{"
+    "t.events.push([++t.seq,kind,Math.round(performance.now()),"
     "Number.isFinite(x.currentTime)?x.currentTime:null,!!x.paused,"
-    "x.readyState,!!x.seeking]);if(t.events.length>12)t.events.shift()"
-    "},true))}"
+    "x.readyState,!!x.seeking]);if(t.events.length>12)t.events.shift()};"
+    "t.accept=(x,kind,e)=>{if(x!==document.querySelector('video')||"
+    "t.seen.has(e))return;t.seen.add(e);t.record(x,kind)};"
+    "types.forEach((name,index)=>document.addEventListener(name,e=>"
+    "t.accept(e.target,index+1,e),true));"
+    "t.bind=x=>{if(t.bound.has(x))return;t.bound.add(x);"
+    "types.forEach((name,index)=>x.addEventListener(name,e=>"
+    "t.accept(x,index+1,e)))};"
+    "t.sample=x=>{if(!x){t.lastVideo=null;t.lastState=null;return;}"
+    "t.bind(x);const key=[!!x.paused,x.readyState,!!x.seeking].join(',');"
+    "if(t.lastVideo!==x||t.lastState!==key){"
+    "t.lastVideo=x;t.lastState=key;t.record(x,12)}}}"
+    "window.__nuraC2State.sample(v);"
     "const m=typeof MediaSource !== 'undefined';"
     "const codec='video/mp4; codecs=\"avc1.42E01E, mp4a.40.2\"';"
     "const h=v ? v.canPlayType('application/vnd.apple.mpegurl') : '';"
@@ -188,7 +199,7 @@ sanitize_media_probe_json(const char *json)
         if (!isfinite(json_node_get_double(node)))
             return NULL;
     }
-    /* State event tuple: sequence, kind (1..11), monotonic milliseconds,
+    /* State event tuple: sequence, kind (1..11 = DOM event, 12 = sampled state), monotonic milliseconds,
      * media seconds (or null), paused, readyState, seeking. Replay the last
      * twelve events every poll; consumers deduplicate by document/sequence.
      * The cumulative eviction counter identifies gaps. Never log page text. */
@@ -236,7 +247,7 @@ sanitize_media_probe_json(const char *json)
         gint64 kind = json_array_get_int_element(tuple, 1);
         gint64 stamp = json_array_get_int_element(tuple, 2);
         gint64 ready = json_array_get_int_element(tuple, 5);
-        if (seq != previous + 1 || kind < 1 || kind > 11 ||
+        if (seq != previous + 1 || kind < 1 || kind > 12 ||
             stamp < 0 || stamp < previous_time || ready < 0 || ready > 4)
             return NULL;
         previous = seq;

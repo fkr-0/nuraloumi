@@ -68,7 +68,8 @@ class BrowserMigrationContract(unittest.TestCase):
         good["duration"] = None
         good["stateEventsDropped"] = 0
         good["stateEvents"] = [[1, 1, 10, 0, False, 4, False],
-                               [2, 2, 11, 0.1, True, 4, False]]
+                               [2, 2, 11, 0.1, True, 4, False],
+                               [3, 12, 12, 0.1, True, 4, True]]
         with tempfile.TemporaryDirectory() as td:
             src = Path(td) / "probe.c"
             exe = Path(td) / "probe"
@@ -108,7 +109,7 @@ class BrowserMigrationContract(unittest.TestCase):
         harness = r"""
 const assert=require('node:assert/strict');
 let video=null, now=0;
-const listeners={};
+const listeners={}, direct={};
 global.window={};
 global.addEventListener=()=>{};
 global.performance={now:()=>now};
@@ -116,22 +117,35 @@ global.document={querySelector:()=>video,querySelectorAll:()=>video?[video]:[],
   addEventListener:(name,fn,capture)=>{assert.equal(capture,true);listeners[name]=fn}};
 const poll=()=>JSON.parse(eval(process.argv[1]));
 assert.deepEqual(poll().stateEvents,[]);
-video={addEventListener:()=>{},canPlayType:()=> 'maybe',getVideoPlaybackQuality:()=>({totalVideoFrames:5,droppedVideoFrames:2}),
+video={addEventListener:(name,fn)=>(direct[name]??=[]).push(fn),canPlayType:()=> 'maybe',
+  getVideoPlaybackQuality:()=>({totalVideoFrames:5,droppedVideoFrames:2}),
   buffered:{length:0},seekable:{length:0},currentTime:0,paused:true,readyState:4,
   networkState:1,seeking:false,volume:1};
-const fire=(name)=>{now++;listeners[name]({target:video})};
+// First discovery is a sample, not a fictional DOM event.
+assert.deepEqual(poll().stateEvents.map(x=>x[1]),[12]);
+const fire=(name,doc=true)=>{now++;const e={target:video};
+  if(doc)listeners[name](e);
+  for(const fn of direct[name]??[])fn(e);
+};
 for(const name of ['play','seeking','seeked','pause','playing','waiting'])fire(name);
 const first=poll();
-assert.deepEqual(first.stateEvents.map(x=>x[1]),[1,3,4,2,5,6]);
+assert.deepEqual(first.stateEvents.map(x=>x[1]),[12,1,3,4,2,5,6]);
 assert.equal(first.totalVideoFrames,5);
 assert.equal(first.presentedFrames,5); // legacy alias retained
 assert.deepEqual(poll().stateEvents,first.stateEvents);
+// A direct-only event must survive even without document capture.
+fire('pause',false);
+assert.equal(poll().stateEvents.at(-1)[1],2);
+// A state change with NO DOM event must be distinguishable from a real event.
+video.seeking=true; now++;
+assert.deepEqual(poll().stateEvents.at(-1),[9,12,now,0,true,4,true]);
+assert.equal(poll().stateEvents.at(-1)[0],9);
 for(let i=0;i<15;i++)fire('play');
 const last=poll();
 assert.equal(last.stateEvents.length,12);
-assert.equal(last.stateEventsDropped,9);
-assert.equal(last.stateEvents[0][0],10);
-assert.equal(last.stateEvents[11][0],21);
+assert.equal(last.stateEventsDropped,12);
+assert.equal(last.stateEvents[0][0],13);
+assert.equal(last.stateEvents[11][0],24);
 """
         subprocess.run(["node", "-e", harness, script], check=True, timeout=15)
 
