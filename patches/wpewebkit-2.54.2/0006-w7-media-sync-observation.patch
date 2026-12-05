@@ -1,0 +1,70 @@
+--- /dev/null
++++ b/Source/WebCore/platform/graphics/gstreamer/NuraMediaSyncWait.h
+@@ -0,0 +1,35 @@
++// W7: observation only. The GStreamer wait API returns void.
++#pragma once
++#include <epoxy/egl.h>
++#include <epoxy/gl.h>
++#include <gst/gl/gl.h>
++#include <wtf/NuraPresentationTrace.h>
++
++namespace NuraMediaSync {
++inline void waitCPU(GstGLSyncMeta* meta, GstGLContext* owner, unsigned long long frame, unsigned& ordinal, bool drawable)
++{
++    static std::atomic<unsigned> samples { 0 };
++    if (!frame || !NuraPresentation::enabled() || !NuraPresentation::take(samples, 256)) {
++        gst_gl_sync_meta_wait_cpu(meta, owner);
++        return;
++    }
++    const auto attempt = ++ordinal;
++    auto* current = gst_gl_context_get_current();
++    auto native = eglGetCurrentContext();
++    auto display = eglGetCurrentDisplay();
++    const bool currentMatches = current && native != EGL_NO_CONTEXT
++        && gst_gl_context_get_gl_platform(current) == GST_GL_PLATFORM_EGL
++        && gst_gl_context_get_gl_context(current) == reinterpret_cast<guintptr>(native);
++    const bool share = owner && currentMatches && (current == owner || gst_gl_context_can_share(current, owner));
++    const bool fence = display != EGL_NO_DISPLAY && epoxy_has_egl_extension(display, "EGL_KHR_fence_sync");
++    const bool serverWait = display != EGL_NO_DISPLAY && epoxy_has_egl_extension(display, "EGL_KHR_wait_sync");
++    NuraPresentation::log("media_sync_begin", "frame=%llu attempt=%u drawable=%d owner=%p meta_context=%p current=%p current_matches=%d gst_share=%d egl_fence=%d egl_server_wait=%d",
++        frame, attempt, drawable, static_cast<void*>(owner), static_cast<void*>(meta->context), static_cast<void*>(current), currentMatches, share, fence, serverWait);
++    const auto start = g_get_monotonic_time();
++    gst_gl_sync_meta_wait_cpu(meta, owner);
++    const auto elapsed = g_get_monotonic_time() - start;
++    // Returning is NOT a signaled-fence receipt. Never cache or elide this wait.
++    NuraPresentation::log("media_sync_end", "frame=%llu attempt=%u elapsed_us=%lld result=void_return",
++        frame, attempt, static_cast<long long>(elapsed));
++}
++}
+--- a/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferVideo.h
++++ b/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferVideo.h
+@@ -65,6 +65,7 @@
+     std::unique_ptr<CoordinatedPlatformLayerBuffer> m_buffer;
+ #if PLATFORM(WPE) && USE(GSTREAMER_GL)
+     unsigned long long m_presentationNonce { 0 };
++    unsigned m_presentationSyncWaitOrdinal { 0 };
+ #endif
+ };
+ 
+--- a/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferVideo.cpp
++++ b/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferVideo.cpp
+@@ -41,6 +41,7 @@
+ #include <gst/gl/gl.h>
+ #if PLATFORM(WPE)
+ #include "../../gstreamer/NuraGstPresentationTrace.h"
++#include "../../gstreamer/NuraMediaSyncWait.h"
+ #endif
+ #endif
+ 
+@@ -279,8 +280,10 @@
+ #if PLATFORM(WPE)
+             if (m_presentationNonce)
+                 NURA_PRESENTATION_EVENT("media_sync", "frame=%llu mechanism=gst_gl_sync_meta_wait_cpu context=%p", m_presentationNonce, static_cast<void*>(context));
+-#endif
++            NuraMediaSync::waitCPU(meta, context, m_presentationNonce, m_presentationSyncWaitOrdinal, !!m_buffer);
++#else
+             gst_gl_sync_meta_wait_cpu(meta, context);
++#endif
+         }
+     }
+ #endif

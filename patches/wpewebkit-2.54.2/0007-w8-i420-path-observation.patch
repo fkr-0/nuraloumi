@@ -1,0 +1,144 @@
+--- /dev/null
++++ b/Source/WTF/wtf/NuraW8Trace.h
+@@ -0,0 +1,24 @@
++// Opt-in bounded, metadata-only W8 diagnostics.
++#pragma once
++#include <glib.h>
++#include <unistd.h>
++namespace NuraW8 {
++inline bool traceEnabled()
++{
++    const char* value = g_getenv("NURA_DIRECT_I420_TRACE");
++    return value && !g_strcmp0(value, "1");
++}
++inline bool take(gint* count)
++{
++    if (!traceEnabled())
++        return false;
++    return g_atomic_int_add(count, 1) < 128;
++}
++inline void draw(const char* path, unsigned count, unsigned y, unsigned u, unsigned v)
++{
++    static gint samples = 0;
++    if (take(&samples))
++        g_printerr("NURA_W8 event=composition mono_us=%" G_GINT64_FORMAT " pid=%ld path=%s planes=%u textures=%u,%u,%u\n",
++            g_get_monotonic_time(), static_cast<long>(getpid()), path, count, y, u, v);
++}
++}
+--- /dev/null
++++ b/Source/WebCore/platform/graphics/gstreamer/NuraW8GstTrace.h
+@@ -0,0 +1,48 @@
++// No GL calls, waits, maps, readback or retained buffer references.
++#pragma once
++#include <gst/gl/gl.h>
++#include <initializer_list>
++#include <wtf/NuraW8Trace.h>
++namespace NuraW8 {
++inline void observe(GstPad* pad, GstBuffer* buffer, const char* stage)
++{
++    static gint samples = 0;
++    if (!buffer || !take(&samples))
++        return;
++    auto* caps = gst_pad_get_current_caps(pad);
++    auto* structure = caps ? gst_caps_get_structure(caps, 0) : nullptr;
++    auto field = [&](const char* name) {
++        const char* value = structure ? gst_structure_get_string(structure, name) : nullptr;
++        return value ? value : "unknown";
++    };
++    unsigned ids[3] = { };
++    const unsigned n = gst_buffer_n_memory(buffer);
++    for (unsigned i = 0; i < n && i < 3; ++i) {
++        auto* mem = gst_buffer_peek_memory(buffer, i);
++        if (gst_is_gl_memory(mem))
++            ids[i] = gst_gl_memory_get_texture_id(GST_GL_MEMORY_CAST(mem));
++    }
++    g_printerr("NURA_W8 event=colorconvert mono_us=%" G_GINT64_FORMAT " pid=%ld thread=%p stage=%s buffer=%p pts=%" G_GUINT64_FORMAT " format=%s color=%s site=%s target=%s memories=%u textures=%u,%u,%u\n",
++        g_get_monotonic_time(), static_cast<long>(getpid()), static_cast<void*>(g_thread_self()), stage, static_cast<void*>(buffer), GST_BUFFER_PTS(buffer),
++        field("format"), field("colorimetry"), field("chroma-site"), field("texture-target"), n, ids[0], ids[1], ids[2]);
++    if (caps)
++        gst_caps_unref(caps);
++}
++inline GstPadProbeReturn probe(GstPad* pad, GstPadProbeInfo* info, gpointer stage)
++{
++    observe(pad, GST_PAD_PROBE_INFO_BUFFER(info), static_cast<const char*>(stage));
++    return GST_PAD_PROBE_OK;
++}
++inline void install(GstElement* converter)
++{
++    if (!traceEnabled())
++        return;
++    for (const char* stage : { "sink", "src" }) {
++        auto* pad = gst_element_get_static_pad(converter, stage);
++        if (pad) {
++            gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, probe, const_cast<char*>(stage), nullptr);
++            gst_object_unref(pad);
++        }
++    }
++}
++}
+--- a/Source/WebCore/platform/graphics/gstreamer/GLVideoSinkGStreamer.cpp
++++ b/Source/WebCore/platform/graphics/gstreamer/GLVideoSinkGStreamer.cpp
+@@ -25,6 +25,9 @@
+ #include "GStreamerCommon.h"
+ #include "GStreamerQuirks.h"
+ #include "GStreamerVideoSinkCommon.h"
++#if PLATFORM(WPE)
++#include "NuraW8GstTrace.h"
++#endif
+ #include "GUniquePtrGStreamer.h"
+ #include "PlatformDisplay.h"
+ #include <gst/gl/gl.h>
+@@ -162,6 +165,9 @@
+         auto colorconvert = makeGStreamerElement("glcolorconvert"_s);
+         RELEASE_ASSERT(upload);
+         RELEASE_ASSERT(colorconvert);
++#if PLATFORM(WPE)
++        NuraW8::install(colorconvert);
++#endif
+ 
+         gst_bin_add_many(GST_BIN_CAST(sink), upload, colorconvert, nullptr);
+         gst_element_link_many(upload, colorconvert, sink->priv->queue.get(), nullptr);
+@@ -205,6 +211,9 @@
+             auto colorconvert = makeGStreamerElement("glcolorconvert"_s);
+             RELEASE_ASSERT(upload);
+             RELEASE_ASSERT(colorconvert);
++#if PLATFORM(WPE)
++            NuraW8::install(colorconvert);
++#endif
+ 
+             GRefPtr sinkPad = adoptGRef(gst_element_get_static_pad(sink.get(), "sink"));
+             gst_ghost_pad_set_target(GST_GHOST_PAD_CAST(sinkPad.get()), nullptr);
+--- a/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferYUV.cpp
++++ b/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferYUV.cpp
+@@ -30,6 +30,9 @@
+ #include "BitmapTexturePool.h"
+ #include "PlatformDisplay.h"
+ #include "TextureMapper.h"
++#if PLATFORM(WPE)
++#include <wtf/NuraW8Trace.h>
++#endif
+ 
+ #if USE(SKIA)
+ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
+@@ -149,6 +152,10 @@
+             yuvToRgbMatrix, m_flags, targetRect, modelViewMatrix, opacity, textureMapperTransferFunction);
+         break;
+     case 3:
++#if PLATFORM(WPE)
++        if (m_format == Format::YUV420)
++            NuraW8::draw("texturemapper_i420", m_planeCount, m_planes[m_yuvPlane[0]], m_planes[m_yuvPlane[1]], m_planes[m_yuvPlane[2]]);
++#endif
+         ASSERT(!m_yuvPlaneOffset[0] && !m_yuvPlaneOffset[1] && !m_yuvPlaneOffset[2]);
+         textureMapper.drawTexturePlanarYUV(std::array<GLuint, 3> { m_planes[m_yuvPlane[0]], m_planes[m_yuvPlane[1]], m_planes[m_yuvPlane[2]] },
+             yuvToRgbMatrix, m_flags, targetRect, modelViewMatrix, opacity, std::nullopt, textureMapperTransferFunction);
+@@ -290,6 +297,10 @@
+ 
+     auto* grContext = PlatformDisplay::sharedDisplay().skiaGrContext();
+     ASSERT(grContext);
++#if PLATFORM(WPE)
++    if (m_format == Format::YUV420 && m_planeCount == 3)
++        NuraW8::draw("skia_i420_wrap", m_planeCount, m_planes[m_yuvPlane[0]], m_planes[m_yuvPlane[1]], m_planes[m_yuvPlane[2]]);
++#endif
+     return SkImages::TextureFromYUVATextures(grContext, yuvaBackendTextures, colorSpace);
+ }
+ #endif

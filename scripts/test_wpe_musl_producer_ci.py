@@ -89,6 +89,30 @@ class WpeMuslProducerCiTests(unittest.TestCase):
             self.assertEqual(plan({}, root).stdout, plan({}).stdout)
             self.assertNotEqual(plan({names[2]: "1"}, root).returncode, 0)
 
+    def test_media_followup_profile_requires_presentation_and_preserves_defaults(self):
+        import os
+        flags = ("CI_WPE_DEPTH_PATCH", "CI_WPE_LIVE_PATCH", "CI_WPE_BASELINE_JIT",
+                 "CI_WPE_PRESENTATION_TRACE", "CI_WPE_MEDIA_FOLLOWUP_TRACE")
+        def plan(presentation, followup):
+            env = {k: v for k, v in os.environ.items() if k not in flags}
+            env.update(dict(zip(flags, ("1", "0", "0", presentation, followup))))
+            return subprocess.run(["sh", str(ROOT / "scripts/wpe-source-profile.sh"),
+                                   "plan", str(ROOT)], env=env, capture_output=True, text=True)
+        for presentation, followup, expected in (("0", "0", [1, 4]),
+                                                  ("1", "0", [1, 4, 5]),
+                                                  ("1", "1", [1, 4, 5, 6, 7])):
+            result = plan(presentation, followup)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            actual = [int(line[6:10]) for line in result.stdout.splitlines()
+                      if line.startswith("patch=")]
+            self.assertEqual(actual, expected)
+        for presentation, followup in (("0", "1"), ("1", "invalid"), ("1", "")):
+            self.assertNotEqual(plan(presentation, followup).returncode, 0)
+        self.assertIn("inputs.media_followup_trace", self.workflow)
+        self.assertIn("-e CI_WPE_MEDIA_FOLLOWUP_TRACE=", self.workflow)
+        self.assertIn("f5cf90d709a7dcee071cd94cde58969d3cef7ef2caa2ab2bd1c379c85cb07d21",
+                      plan("1", "1").stdout)
+
     def test_build_is_bounded_and_preserves_failure_status(self):
         for part in (
             "timeout-minutes: 360",

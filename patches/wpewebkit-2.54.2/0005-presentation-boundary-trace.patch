@@ -3,7 +3,7 @@ No runtime behavior change unless explicitly enabled; readback is a separate swi
 
 --- /dev/null
 +++ b/Source/WTF/wtf/NuraPresentationTrace.h
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,113 @@
 +// Opt-in diagnostics; no device-specific assumptions or runtime dependencies.
 +#pragma once
 +#include <atomic>
@@ -13,6 +13,7 @@ No runtime behavior change unless explicitly enabled; readback is a separate swi
 +#include <glib.h>
 +#include <glib-object.h>
 +#include <unistd.h>
++#include <sys/stat.h>
 +
 +namespace NuraPresentation {
 +inline bool flag(const char* name)
@@ -45,6 +46,19 @@ No runtime behavior change unless explicitly enabled; readback is a separate swi
 +    return ++counter;
 +}
 +inline thread_local unsigned long long composition = 0;
++// Kernel-object identity only, not a frame, fence, or pixel receipt.
++// Compare while references remain live; inode reuse after release is possible.
++struct FDIdentity {
++    unsigned long long device { 0 }, inode { 0 };
++    bool valid { false };
++};
++inline FDIdentity fdIdentity(int fd)
++{
++    struct stat status { };
++    if (fd < 0 || fstat(fd, &status) || !status.st_ino)
++        return { };
++    return { static_cast<unsigned long long>(status.st_dev), static_cast<unsigned long long>(status.st_ino), true };
++}
 +inline void recordCommit(GObject* buffer, unsigned long long commit)
 +{
 +    auto* value = g_new(guint64, 1);
@@ -83,6 +97,17 @@ No runtime behavior change unless explicitly enabled; readback is a separate swi
 +        event, static_cast<long long>(g_get_monotonic_time()), static_cast<long>(getpid()),
 +        static_cast<void*>(g_thread_self()), composition, payload);
 +    g_free(payload);
++}
++inline void tracePlaneFD(const char* stage, unsigned long long surface, unsigned long long buffer, unsigned long long commit, unsigned plane, int fd)
++{
++    if (!enabled())
++        return;
++    static std::atomic<unsigned> count { 0 };
++    if (!take(count, 256))
++        return;
++    auto identity = fdIdentity(fd);
++    log("dmabuf_plane_identity", "stage=%s surface=%llu buffer=%llu commit=%llu plane=%u stat_ok=%d device=%llu inode=%llu",
++        stage, surface, buffer, commit, plane, identity.valid, identity.device, identity.inode);
 +}
 +}
 +#define NURA_PRESENTATION_EVENT(event, ...) do { \
@@ -676,7 +701,7 @@ No runtime behavior change unless explicitly enabled; readback is a separate swi
  }
 
  void AcceleratedSurface::RenderTargetShareableBuffer::setReleaseFenceFD(UnixFileDescriptor&& releaseFence)
-@@ -329,6 +367,18 @@
+@@ -329,6 +367,20 @@
      , m_image(image)
  {
      initializeColorBuffer(m_image);
@@ -690,12 +715,14 @@ No runtime behavior change unless explicitly enabled; readback is a separate swi
 +            NURA_PRESENTATION_EVENT("web_dmabuf_plane", "surface=%llu buffer=%llu plane=%zu stride=%u offset=%u",
 +                static_cast<unsigned long long>(m_surface->surfaceID()), static_cast<unsigned long long>(m_id), i,
 +                dmaBufAttributes.strides[i], dmaBufAttributes.offsets[i]);
++        for (size_t i = 0; i < dmaBufAttributes.fds.size(); ++i)
++            NuraPresentation::tracePlaneFD("web_eglimage", m_surface->surfaceID(), m_id, 0, static_cast<unsigned>(i), dmaBufAttributes.fds[i].value());
 +    }
 +#endif
      WebProcess::singleton().parentProcessConnection()->send(Messages::AcceleratedBackingStore::DidCreateDMABufBuffer(m_id, WTF::move(dmaBufAttributes), usage), m_surface->surfaceID());
  }
  #endif // USE(GBM)
-@@ -511,6 +561,16 @@
+@@ -511,6 +563,18 @@
      if (m_surface->useSkia())
          createSkiaSurfaceForFramebuffer(m_fbo);
 
@@ -707,6 +734,8 @@ No runtime behavior change unless explicitly enabled; readback is a separate swi
 +        for (size_t i = 0; i < strides.size() && i < offsets.size(); ++i)
 +            NURA_PRESENTATION_EVENT("web_dmabuf_plane", "surface=%llu buffer=%llu plane=%zu stride=%u offset=%u",
 +                static_cast<unsigned long long>(m_surface->surfaceID()), static_cast<unsigned long long>(m_id), i, strides[i], offsets[i]);
++        for (size_t i = 0; i < fds.size(); ++i)
++            NuraPresentation::tracePlaneFD("web_texture", m_surface->surfaceID(), m_id, 0, static_cast<unsigned>(i), fds[i].value());
 +    }
 +#endif
      WebProcess::singleton().parentProcessConnection()->send(Messages::AcceleratedBackingStore::DidCreateDMABufBuffer(m_id, { size, format, WTF::move(fds), WTF::move(offsets), WTF::move(strides), modifier }, RendererBufferFormat::Usage::Rendering), m_surface->surfaceID());
@@ -722,7 +751,7 @@ No runtime behavior change unless explicitly enabled; readback is a separate swi
 
  #if ENABLE(WPE_PLATFORM)
  #include "AcceleratedBackingStoreMessages.h"
-@@ -144,6 +145,16 @@
+@@ -144,6 +145,20 @@
          fileDescriptors.append(fd.release());
      GRefPtr<WPEBuffer> buffer = adoptGRef(WPE_BUFFER(wpe_buffer_dma_buf_new(wpe_view_get_display(m_wpeView.get()), dmaBufAttributes.size.width(), dmaBufAttributes.size.height(), dmaBufAttributes.fourcc.value, dmaBufAttributes.fds.size(), fileDescriptors.mutableSpan().data(), dmaBufAttributes.offsets.mutableSpan().data(), dmaBufAttributes.strides.mutableSpan().data(), dmaBufAttributes.modifier)));
      g_object_set_data(G_OBJECT(buffer.get()), "wk-buffer-format-usage", GUINT_TO_POINTER(usage));
@@ -735,11 +764,15 @@ No runtime behavior change unless explicitly enabled; readback is a separate swi
 +            NURA_PRESENTATION_EVENT("ui_dmabuf_plane", "surface=%llu buffer=%llu plane=%zu stride=%u offset=%u",
 +                static_cast<unsigned long long>(m_surfaceID), static_cast<unsigned long long>(id), i,
 +                dmaBufAttributes.strides[i], dmaBufAttributes.offsets[i]);
++        // Ownership moved to WPEBuffer: inspect its live FDs.
++        auto* dmaBuffer = WPE_BUFFER_DMA_BUF(buffer.get());
++        for (guint32 i = 0; i < wpe_buffer_dma_buf_get_n_planes(dmaBuffer); ++i)
++            NuraPresentation::tracePlaneFD("ui_registered", m_surfaceID, id, 0, i, wpe_buffer_dma_buf_get_fd(dmaBuffer, i));
 +    }
      m_bufferIDs.add(buffer.get(), id);
      m_buffers.add(id, WTF::move(buffer));
 
-@@ -200,6 +211,12 @@
+@@ -200,6 +215,12 @@
          return;
      }
 
@@ -752,7 +785,7 @@ No runtime behavior change unless explicitly enabled; readback is a separate swi
      m_pendingBuffer = buffer;
      m_pendingDamageRects = WTF::move(damageRects);
      if (wpe_display_use_explicit_sync(wpe_view_get_display(m_wpeView.get()))) {
-@@ -313,6 +330,8 @@
+@@ -313,6 +334,8 @@
  {
      if (auto id = m_bufferIDs.get(buffer)) {
          auto releaseFence = UnixFileDescriptor { wpe_buffer_take_release_fence(buffer), UnixFileDescriptor::Adopt };
@@ -806,7 +839,7 @@ No runtime behavior change unless explicitly enabled; readback is a separate swi
      }
  };
 
-@@ -612,6 +619,15 @@
+@@ -612,6 +619,23 @@
      }
  #endif
 
@@ -818,6 +851,14 @@ No runtime behavior change unless explicitly enabled; readback is a separate swi
 +            wl_proxy_get_id(reinterpret_cast<struct wl_proxy*>(wlSurface)),
 +            wl_proxy_get_id(reinterpret_cast<struct wl_proxy*>(wlBuffer)),
 +            wl_proxy_get_id(reinterpret_cast<struct wl_proxy*>(priv->frameCallback)), !!renderingFence);
++        if (WPE_IS_BUFFER_DMA_BUF(buffer)) {
++            auto* dmaBuffer = WPE_BUFFER_DMA_BUF(buffer);
++            for (guint32 i = 0; i < wpe_buffer_dma_buf_get_n_planes(dmaBuffer); ++i)
++                NuraPresentation::tracePlaneFD("wayland_attach",
++                    wl_proxy_get_id(reinterpret_cast<struct wl_proxy*>(wlSurface)),
++                    wl_proxy_get_id(reinterpret_cast<struct wl_proxy*>(wlBuffer)), commit, i,
++                    wpe_buffer_dma_buf_get_fd(dmaBuffer, i));
++        }
 +    }
      wl_surface_commit(wlSurface);
      return TRUE;

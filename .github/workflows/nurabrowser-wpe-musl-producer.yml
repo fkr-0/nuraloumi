@@ -29,6 +29,10 @@ on:
         description: 'Compile opt-in media texture and Wayland presentation diagnostics'
         type: boolean
         default: false
+      media_followup_trace:
+        description: 'Compile W7 wait and W8 YUV observations (requires presentation_trace)'
+        type: boolean
+        default: false
       resume_run_id:
         description: 'Exact failed WPE producer run ID containing an unqualified build checkpoint'
         required: false
@@ -190,6 +194,7 @@ jobs:
               -e CI_WPE_LIVE_PATCH="${{ github.event_name == 'workflow_dispatch' && inputs.live_patch && '1' || '0' }}" \
               -e CI_WPE_BASELINE_JIT="${{ github.event_name == 'workflow_dispatch' && inputs.baseline_jit && '1' || '0' }}" \
               -e CI_WPE_PRESENTATION_TRACE="${{ github.event_name == 'workflow_dispatch' && inputs.presentation_trace && '1' || '0' }}" \
+              -e CI_WPE_MEDIA_FOLLOWUP_TRACE="${{ github.event_name == 'workflow_dispatch' && inputs.media_followup_trace && '1' || '0' }}" \
               -e CI_WPE_RESUME="${{ inputs.resume_run_id != '' && '1' || '0' }}" \
               -v "$PWD:/work:ro" \
               -v "$PWD/target/wpe-producer-candidate:/out" \
