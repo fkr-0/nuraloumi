@@ -5,6 +5,12 @@ accepted as ARMHF or device evidence for this new repository ownership.
 """
 from pathlib import Path
 import unittest
+import json
+import re
+import shlex
+import shutil
+import subprocess
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SHELL = ROOT.parent.parent / "crates" / "nuraloumi-shell"
@@ -29,6 +35,58 @@ class BrowserMigrationContract(unittest.TestCase):
         self.assertIn("CairoRenderer", app)
         self.assertIn("BrowserUi", app)
         self.assertNotIn("gtk::", app)
+
+    def test_media_probe_is_opt_in_bounded_and_isolated(self):
+        engine = (ROOT / 'src/engine/engine.c').read_text()
+        self.assertIn('g_strcmp0(g_getenv("NURABROWSER_HLS_PROBE_C2"), "1") == 0', engine)
+        self.assertIn('g_timeout_add_seconds(1, poll_media_probe, &engine)', engine)
+        self.assertIn('g_source_remove(engine->media_probe_source)', engine)
+        self.assertIn('media_probe_script, -1, "nura-media-c2", NULL, NULL', engine)
+        self.assertIn('sanitize_media_probe_json(json)', engine)
+        self.assertIn('json_object_get_size(object)', engine)
+        self.assertIn('return json_to_string(root, FALSE)', engine)
+        self.assertIn('nura-media-c2-pending', engine)
+        for key in ('currentTime', 'seekableRanges', 'seekableStart', 'seekableEnd',
+                    'droppedVideoFrames', 'audioDecodedBytes', 'bufferedAhead'):
+            self.assertIn(key, engine)
+
+    def test_media_probe_rejects_non_metadata(self):
+        if not shutil.which("cc") or not shutil.which("pkg-config"):
+            self.skipTest("C SDK unavailable")
+        flags = subprocess.run(["pkg-config", "--cflags", "--libs", "json-glib-1.0"],
+                               capture_output=True, text=True)
+        if flags.returncode:
+            self.skipTest("JSON-GLib SDK unavailable")
+        engine = (ROOT / "src/engine/engine.c").read_text()
+        helper = engine.split("static char *\nsanitize_media_probe_json", 1)[1]
+        helper = "static char *\nsanitize_media_probe_json" + helper.split(
+            "\nstatic void\non_media_probe_result", 1)[0]
+        booleans = re.findall(r'"([A-Za-z0-9]+)"', helper.split("booleans[] = {", 1)[1].split("};", 1)[0])
+        numbers = re.findall(r'"([A-Za-z0-9]+)"', helper.split("numbers[] = {", 1)[1].split("};", 1)[0])
+        good = dict.fromkeys(booleans, True) | dict.fromkeys(numbers, 1)
+        good["currentTime"] = 1.25
+        good["duration"] = None
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "probe.c"
+            exe = Path(td) / "probe"
+            src.write_text("#include <json-glib/json-glib.h>\n#include <math.h>\n#include <string.h>\n"
+                           + helper + "\nint main(int argc, char **argv) { "
+                           "if (argc != 2) return 2; char *s = sanitize_media_probe_json(argv[1]); "
+                           'if (!s) return 1; g_print("%s\\n", s); g_free(s); return 0; }\n')
+            subprocess.run(["cc", "-Wall", "-Wextra", "-Werror", str(src), "-o", str(exe)]
+                           + shlex.split(flags.stdout), check=True, timeout=60)
+            def run(record):
+                return subprocess.run([str(exe), json.dumps(record)], capture_output=True,
+                                      text=True, timeout=5)
+            result = run(good)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout), good)
+            for bad in (dict(good, currentTime="private-url"), dict(good, url="private-url"),
+                        dict(good, mse=1), dict(good, currentTime={"private": "text"}),
+                        {k: v for k, v in good.items() if k != "currentTime"}):
+                result = run(bad)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, "")
 
     def test_webcodecs_fallback_is_opt_in_and_applied_before_navigation(self):
         engine = (ROOT / 'src/engine/engine.c').read_text()

@@ -9,6 +9,8 @@
 #include <wpe/wpe-platform.h>
 
 #include <errno.h>
+#include <json-glib/json-glib.h>
+#include <math.h>
 #include <glib-unix.h>
 #include <glib/gstdio.h>
 #include <signal.h>
@@ -28,6 +30,7 @@ typedef struct {
     guint sigint_source;
     guint sigterm_source;
     guint timer_source;
+    guint media_probe_source;
     WPEView *wpe_view;       /* Borrowed: owned by context.view. */
     WPEDisplay *display;     /* Borrowed: owned by WPEView. */
 } NuraBrowserEngine;
@@ -75,6 +78,138 @@ configure_webcodecs_compatibility(WebKitWebView *view, GError **error)
     }
     g_message("NuraBrowser: WebCodecsVideo disabled for ARMv7 media compatibility");
     return TRUE;
+}
+
+/* Opt-in, bounded, metadata-only HTMLMediaElement diagnostics. No URL, title,
+ * page text, resource name or error message is ever serialized. The numeric
+ * frame counter deliberately remains null when the browser lacks its API. */
+static const char media_probe_script[] =
+    "(() => { const v=document.querySelector('video');"
+    "const m=typeof MediaSource !== 'undefined';"
+    "const codec='video/mp4; codecs=\"avc1.42E01E, mp4a.40.2\"';"
+    "const h=v ? v.canPlayType('application/vnd.apple.mpegurl') : '';"
+    "const f=v && v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : null;"
+    "const b=v && v.buffered ? v.buffered.length : 0;"
+    "if(v && !v.__nuraC2){v.__nuraC2={playing:false,stalled:false};"
+    "v.addEventListener('playing',()=>v.__nuraC2.playing=true);"
+    "v.addEventListener('stalled',()=>v.__nuraC2.stalled=true);"
+    "v.addEventListener('error',()=>v.__nuraC2.error=true)}"
+    "if(!window.__nuraC2Rejection){window.__nuraC2Rejection={rejected:false};"
+    "addEventListener('unhandledrejection',e=>{if(e.reason &&"
+    "(e.reason.name==='NotAllowedError'||e.reason.name==='NotSupportedError'))"
+    "window.__nuraC2Rejection.rejected=true})}"
+    "return JSON.stringify({videoCount:document.querySelectorAll('video').length,"
+    "monotonicMs:Math.round(performance.now()),mse:m,"
+    "mseH264Aac:m ? MediaSource.isTypeSupported(codec) : false,"
+    "h264aac:v ? v.canPlayType(codec)!=='' : null,"
+    "nativeHls:h!=='',readyState:v ? v.readyState : null,"
+    "networkState:v ? v.networkState : null,"
+    "networkError:!!(v && v.networkState===3),"
+    "mediaError:!!(v && (v.error || v.__nuraC2.error)),"
+    "playRejected:window.__nuraC2Rejection.rejected,"
+    "stalled:!!(v && v.__nuraC2.stalled),"
+    "playingEvent:!!(v && v.__nuraC2.playing),"
+    "currentTime:v ? v.currentTime : null,"
+    "presentedFrames:f ? f.totalVideoFrames : null,"
+    "droppedVideoFrames:f ? f.droppedVideoFrames : null,"
+    "seeking:!!(v && v.seeking),seekableRanges:v ? v.seekable.length : 0,"
+    "seekableStart:v && v.seekable.length ? v.seekable.start(0) : null,"
+    "seekableEnd:v && v.seekable.length ? v.seekable.end(v.seekable.length-1) : null,"
+    "bufferedRanges:b,playing:!!(v && !v.paused && !v.ended),"
+    "paused:v ? v.paused : null,muted:v ? v.muted : null,"
+    "volume:v ? v.volume : null,duration:v ? v.duration : null,"
+    "videoWidth:v ? v.videoWidth : null,videoHeight:v ? v.videoHeight : null,"
+    "audioTrackCount:v && v.audioTracks ? v.audioTracks.length : null,"
+    "audioDecodedBytes:v && Number.isFinite(v.webkitAudioDecodedByteCount) ? v.webkitAudioDecodedByteCount : null,"
+    "bufferedAhead:v && b ? v.buffered.end(b-1)-v.currentTime : null,"
+    "iframeCount:document.querySelectorAll('iframe').length,"
+    "audioCount:document.querySelectorAll('audio').length})"
+    "})()";
+
+/* Only numeric/boolean/null fields from the explicit schema may enter logs.
+ * Re-serialize the parsed object rather than logging the raw JS string. */
+static char *
+sanitize_media_probe_json(const char *json)
+{
+    static const char * const booleans[] = {
+        "mse", "mseH264Aac", "nativeHls", "networkError", "mediaError",
+        "playRejected", "stalled", "playingEvent", "playing", "seeking",
+        "h264aac", "paused", "muted"
+    };
+    static const char * const numbers[] = {
+        "videoCount", "monotonicMs", "readyState", "networkState",
+        "currentTime", "presentedFrames", "droppedVideoFrames",
+        "seekableRanges", "seekableStart", "seekableEnd", "bufferedRanges",
+        "volume", "duration", "videoWidth", "videoHeight", "audioTrackCount",
+        "audioDecodedBytes", "bufferedAhead", "iframeCount", "audioCount"
+    };
+    if (!json || strlen(json) >= 2048)
+        return NULL;
+    g_autoptr(JsonParser) parser = json_parser_new();
+    if (!json_parser_load_from_data(parser, json, -1, NULL))
+        return NULL;
+    JsonNode *root = json_parser_get_root(parser);
+    if (!root || !JSON_NODE_HOLDS_OBJECT(root))
+        return NULL;
+    JsonObject *object = json_node_get_object(root);
+    if (json_object_get_size(object) != G_N_ELEMENTS(booleans) + G_N_ELEMENTS(numbers))
+        return NULL;
+    for (guint i = 0; i < G_N_ELEMENTS(booleans); i++) {
+        JsonNode *node = json_object_get_member(object, booleans[i]);
+        if (!node || (!JSON_NODE_HOLDS_NULL(node) &&
+            (!JSON_NODE_HOLDS_VALUE(node) || json_node_get_value_type(node) != G_TYPE_BOOLEAN)))
+            return NULL;
+    }
+    for (guint i = 0; i < G_N_ELEMENTS(numbers); i++) {
+        JsonNode *node = json_object_get_member(object, numbers[i]);
+        if (!node)
+            return NULL;
+        if (JSON_NODE_HOLDS_NULL(node))
+            continue;
+        if (!JSON_NODE_HOLDS_VALUE(node))
+            return NULL;
+        GType type = json_node_get_value_type(node);
+        if (type != G_TYPE_INT64 && type != G_TYPE_DOUBLE)
+            return NULL;
+        if (!isfinite(json_node_get_double(node)))
+            return NULL;
+    }
+    return json_to_string(root, FALSE);
+}
+
+static void
+on_media_probe_result(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+    (void)user_data;
+    g_object_set_data(source, "nura-media-c2-pending", NULL);
+    g_autoptr(GError) error = NULL;
+    JSCValue *value = webkit_web_view_evaluate_javascript_finish(
+        WEBKIT_WEB_VIEW(source), result, &error);
+    if (!value) {
+        g_message("NURA_MEDIA_C2 {\"probeError\":true}");
+        return;
+    }
+    g_autofree char *json = jsc_value_to_string(value);
+    g_autofree char *safe_json = sanitize_media_probe_json(json);
+    if (safe_json)
+        g_message("NURA_MEDIA_C2 %s", safe_json);
+    else
+        g_message("NURA_MEDIA_C2 {\"probeError\":true}");
+    g_object_unref(value);
+}
+
+static gboolean
+poll_media_probe(gpointer user_data)
+{
+    NuraBrowserEngine *engine = user_data;
+    if (!engine->context.view ||
+        g_object_get_data(G_OBJECT(engine->context.view), "nura-media-c2-pending"))
+        return G_SOURCE_CONTINUE;
+    g_object_set_data(G_OBJECT(engine->context.view), "nura-media-c2-pending", GINT_TO_POINTER(1));
+    webkit_web_view_evaluate_javascript(engine->context.view,
+        media_probe_script, -1, "nura-media-c2", NULL, NULL,
+        on_media_probe_result, NULL);
+    return G_SOURCE_CONTINUE;
 }
 
 static void
@@ -335,6 +470,8 @@ control_socket_path(GError **error)
 static void
 cleanup_engine(NuraBrowserEngine *engine)
 {
+    if (engine->media_probe_source)
+        g_source_remove(engine->media_probe_source);
     if (engine->timer_source)
         g_source_remove(engine->timer_source);
     if (engine->sigterm_source)
@@ -466,6 +603,10 @@ nurabrowser_engine_run(const NuraBrowserOptions *options)
     if (options->exit_after_ms)
         engine.timer_source = g_timeout_add(options->exit_after_ms,
                                             on_ci_timeout, &engine);
+
+    /* Explicitly opt-in, independent from WebCodecs and composition. */
+    if (g_strcmp0(g_getenv("NURABROWSER_HLS_PROBE_C2"), "1") == 0)
+        engine.media_probe_source = g_timeout_add_seconds(1, poll_media_probe, &engine);
 
     g_message("NuraBrowser: starting WPEPlatform '%s' (control %s)",
               options->platform, options->no_control ? "off" : "on");
