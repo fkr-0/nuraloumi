@@ -1,0 +1,11 @@
+--- a/browser-guarded.sh
++++ b/browser-guarded.sh
+@@ -205,7 +205,7 @@
+         --setenv XDG_RUNTIME_DIR /run/user/10000 --setenv WAYLAND_DISPLAY wayland-0 --setenv WPE_PLATFORM wayland \
+         --setenv XDG_CONFIG_HOME /run/qualification/config --setenv XDG_CACHE_HOME /run/qualification/cache \
+         --setenv XDG_DATA_HOME /run/qualification/data --setenv XDG_STATE_HOME /run/qualification/state \
+-        --setenv NURA_PRESENTATION_TRACE 1 --setenv NURA_PRESENTATION_READBACK 0 --setenv WEBKIT_USE_SANDBOX 1 --setenv WEBKIT_EXEC_PATH /usr/libexec/nuraloumi/browser/libexec \
++        --setenv WEBKIT_USE_SKIA_FOR_COMPOSITION 0 --setenv NURA_PRESENTATION_TRACE 1 --setenv NURA_PRESENTATION_READBACK 0 --setenv WEBKIT_USE_SANDBOX 1 --setenv WEBKIT_EXEC_PATH /usr/libexec/nuraloumi/browser/libexec \
+         --setenv LD_LIBRARY_PATH /opt/grate/lib:/usr/lib:/usr/lib/pulseaudio:/lib \
+         --setenv GST_PLUGIN_SYSTEM_PATH_1_0 /usr/lib/gstreamer-1.0:/opt/profiles/libav-control:/opt/profiles/hls-pdt \
+         --setenv GST_PLUGIN_PATH_1_0 '' --setenv GST_PLUGIN_PATH '' --setenv GST_REGISTRY_1_0 /tmp/registry \
