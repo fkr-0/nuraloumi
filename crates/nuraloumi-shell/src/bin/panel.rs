@@ -1013,9 +1013,9 @@ fn run_live(
                     );
                 }
                 WaylandEvent::TouchDown { id, x, y }
-                    if active_menu
-                        .as_ref()
-                        .is_some_and(|menu| event.surface == menu.dismiss_surface) =>
+                    if active_menu.as_ref().is_some_and(|menu| {
+                        menu.dismiss_surface.is_some() && event.surface == menu.dismiss_surface
+                    }) =>
                 {
                     // Backdrop destruction may prevent a matching TouchUp.
                     // Treat it as a completed tap before it can be retargeted
@@ -1311,7 +1311,11 @@ fn run_live(
                                 scale,
                             )?;
                         }
-                        WaylandEvent::PointerButton { pressed: true, .. }
+                        WaylandEvent::PointerButton {
+                            pressed: true,
+                            button: 0x110,
+                            ..
+                        }
                         | WaylandEvent::TouchDown { .. }
                             if config.menu_dismissal.outside_press =>
                         {

@@ -558,7 +558,11 @@ fn run_live(
                                 scale,
                             )?;
                         }
-                        WaylandEvent::PointerButton { pressed: true, .. }
+                        WaylandEvent::PointerButton {
+                            pressed: true,
+                            button: 0x110,
+                            ..
+                        }
                         | WaylandEvent::TouchDown { .. }
                             if config.menu_dismissal.outside_press =>
                         {

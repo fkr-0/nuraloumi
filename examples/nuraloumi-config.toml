@@ -48,6 +48,9 @@ top_process_count = 10
 
 [menu_dismissal]
 outside_press = true
+inside_blank_press = false
+# Enable only for a separately qualified Grate outside-touch test.
+grate_backdrop = false
 after_one_shot_action = true
 
 [keybindings]
