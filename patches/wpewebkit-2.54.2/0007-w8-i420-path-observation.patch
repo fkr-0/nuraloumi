@@ -1,5 +1,5 @@
 --- /dev/null
-+++ b/Source/WTF/wtf/NuraW8Trace.h
++++ b/Source/WebCore/platform/graphics/NuraW8Trace.h
 @@ -0,0 +1,24 @@
 +// Opt-in bounded, metadata-only W8 diagnostics.
 +#pragma once
@@ -32,7 +32,7 @@
 +#pragma once
 +#include <gst/gl/gl.h>
 +#include <initializer_list>
-+#include <wtf/NuraW8Trace.h>
++#include "../NuraW8Trace.h"
 +namespace NuraW8 {
 +inline void observe(GstPad* pad, GstBuffer* buffer, const char* stage)
 +{
@@ -115,7 +115,7 @@
  #include "PlatformDisplay.h"
  #include "TextureMapper.h"
 +#if PLATFORM(WPE)
-+#include <wtf/NuraW8Trace.h>
++#include "../../NuraW8Trace.h"
 +#endif
  
  #if USE(SKIA)

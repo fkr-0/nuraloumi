@@ -44,6 +44,13 @@ sh scripts/wpe-source-profile.sh plan /work > "$scratch/plan"
 sh scripts/wpe-source-profile.sh apply /work "$source" > "$scratch/applied"
 cmp "$scratch/plan" "$scratch/applied"
 cat "$scratch/applied"
+if [ "$CI_WPE_MEDIA_FOLLOWUP_TRACE" = 1 ]; then
+    # Compile the actual W8 GStreamer header without any private WTF include path.
+    printf "%s\n" "#include \"NuraW8GstTrace.h\"" |
+        g++ -std=c++20 -Wall -Wextra -Werror -fsyntax-only -x c++ \
+            -I "$source/Source/WebCore/platform/graphics/gstreamer" \
+            $(pkg-config --cflags gstreamer-gl-1.0) -
+fi
 CI_WPE_PRESENTATION_TRACE=0 CI_WPE_MEDIA_FOLLOWUP_TRACE=0 sh scripts/wpe-source-profile.sh plan /work > "$scratch/off"
 ! grep -q 0005-presentation "$scratch/off"
 if CI_WPE_PRESENTATION_TRACE=invalid sh scripts/wpe-source-profile.sh plan /work; then exit 1; fi
