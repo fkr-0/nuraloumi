@@ -6,7 +6,7 @@
 +#include <epoxy/egl.h>
 +#include <epoxy/gl.h>
 +#include <gst/gl/gl.h>
-+#include <wtf/NuraPresentationTrace.h>
++#include "../../../../WTF/wtf/NuraPresentationTrace.h"
 +
 +namespace NuraMediaSync {
 +inline void waitCPU(GstGLSyncMeta* meta, GstGLContext* owner, unsigned long long frame, unsigned& ordinal, bool drawable)

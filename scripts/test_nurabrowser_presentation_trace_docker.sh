@@ -50,6 +50,11 @@ if [ "$CI_WPE_MEDIA_FOLLOWUP_TRACE" = 1 ]; then
         g++ -std=c++20 -Wall -Wextra -Werror -fsyntax-only -x c++ \
             -I "$source/Source/WebCore/platform/graphics/gstreamer" \
             $(pkg-config --cflags gstreamer-gl-1.0) -
+    # Same boundary for the W7 wait header, which WebCore includes directly.
+    printf "%s\n" "#include \"NuraMediaSyncWait.h\"" |
+        g++ -std=c++20 -Wall -Wextra -Werror -fsyntax-only -x c++ \
+            -I "$source/Source/WebCore/platform/graphics/gstreamer" \
+            $(pkg-config --cflags gstreamer-gl-1.0 epoxy) -
 fi
 CI_WPE_PRESENTATION_TRACE=0 CI_WPE_MEDIA_FOLLOWUP_TRACE=0 sh scripts/wpe-source-profile.sh plan /work > "$scratch/off"
 ! grep -q 0005-presentation "$scratch/off"
