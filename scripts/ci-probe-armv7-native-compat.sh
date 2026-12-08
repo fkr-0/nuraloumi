@@ -28,10 +28,15 @@ cleanup() {
   rmdir "$ciddir"
 }
 trap cleanup EXIT
-cid=$(docker run --rm -d --cidfile "$cidfile" --platform linux/arm/v7 \
+cid=$(docker run -d --cidfile "$cidfile" --platform linux/arm/v7 \
   alpine:3.22 /bin/sh -c 'sleep 600')
 pid=$(docker inspect --format '{{.State.Pid}}' "$cid")
-[[ "$pid" =~ ^[1-9][0-9]*$ ]]
+if ! [[ "$pid" =~ ^[1-9][0-9]*$ ]]; then
+  docker inspect --format '{{json .State}}' "$cid" | tee "$out/CONTAINER-STATE.json" >&2
+  docker logs "$cid" > "$out/CONTAINER-LOG.txt" 2>&1 || true
+  echo 'ARMv7 container exited before the native witness could be inspected' >&2
+  exit 2
+fi
 sudo readelf -h "/proc/$pid/exe" | tee "$out/HOST-PROCESS-ELF.txt" >/dev/null
 grep -Eq 'Class:[[:space:]]+ELF32' "$out/HOST-PROCESS-ELF.txt" || {
   echo 'Container is emulated or not an ELF32 native process' >&2

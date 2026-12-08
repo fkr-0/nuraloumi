@@ -116,6 +116,13 @@ jobs:
           set -euo pipefail
           command -v readelf || { sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends binutils; }
           bash scripts/ci-probe-armv7-native-compat.sh target/wpe-producer-native-preflight
+      - name: Preserve native build preflight evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: wpe-native-preflight-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: target/wpe-producer-native-preflight/
+          if-no-files-found: ignore
       - name: Verify source pin and static runtime contract
         shell: bash
         run: |
