@@ -26,7 +26,7 @@
      g_clear_pointer(&priv->lockedPointer, zwp_locked_pointer_v1_destroy);
      g_clear_pointer(&priv->relativePointer, zwp_relative_pointer_v1_destroy);
 
-@@ -407,6 +407,63 @@
+@@ -407,6 +407,72 @@
      }
  };
 
@@ -67,6 +67,15 @@
 +
 +static void traceOutputFeedback(struct _WPEViewWaylandPrivate* priv, struct wp_presentation* presentation, struct wl_surface* surface, uint64_t commit)
 +{
++    // Keep feedback allocation within the same process-wide budget as the
++    // diagnostic log. Report truncation once rather than silently dropping it.
++    static std::atomic<unsigned> requested { 0 };
++    static std::atomic<bool> exhausted { false };
++    if (!NuraPresentation::take(requested, 256)) {
++        if (!exhausted.exchange(true, std::memory_order_relaxed))
++            NuraPresentation::log("output_feedback_lost", "commit=%llu reason=trace_budget_exhausted", static_cast<unsigned long long>(commit));
++        return;
++    }
 +    if (!priv->traceFeedback) {
 +        priv->traceFeedback = g_hash_table_new_full(g_direct_hash, g_direct_equal, [](gpointer value) {
 +            wp_presentation_feedback_destroy(static_cast<struct wp_presentation_feedback*>(value));
@@ -90,7 +99,7 @@
  #if USE(SYSPROF_CAPTURE)
  static const struct wp_presentation_feedback_listener presentationFeedbackListener = {
      // sync_output
-@@ -622,6 +679,7 @@
+@@ -622,6 +688,7 @@
      if (NuraPresentation::enabled()) {
          auto commit = NuraPresentation::nonce();
          NuraPresentation::recordCommit(G_OBJECT(buffer), commit);
