@@ -3,7 +3,7 @@ No runtime behavior change unless explicitly enabled; readback is a separate swi
 
 --- /dev/null
 +++ b/Source/WTF/wtf/NuraPresentationTrace.h
-@@ -0,0 +1,113 @@
+@@ -0,0 +1,136 @@
 +// Opt-in diagnostics; no device-specific assumptions or runtime dependencies.
 +#pragma once
 +#include <atomic>
@@ -30,6 +30,29 @@ No runtime behavior change unless explicitly enabled; readback is a separate swi
 +{
 +    static const bool result = flag("NURA_PRESENTATION_READBACK");
 +    return enabled() && result;
++}
++// One process-local limit for metadata call sites and feedback admission.
++// Keep expensive pixel readbacks independently bounded.
++inline unsigned traceBudget()
++{
++    static const unsigned result = [] {
++        constexpr unsigned defaultBudget = 256;
++        constexpr unsigned maximumBudget = 65536;
++        const char* value = std::getenv("NURA_PRESENTATION_TRACE_BUDGET");
++        if (!value || !*value)
++            return defaultBudget;
++        unsigned budget = 0;
++        for (auto* p = value; *p; ++p) {
++            if (*p < '0' || *p > '9')
++                return defaultBudget;
++            unsigned digit = *p - '0';
++            if (budget > (maximumBudget - digit) / 10)
++                return defaultBudget;
++            budget = budget * 10 + digit;
++        }
++        return budget ? budget : defaultBudget;
++    }();
++    return result;
 +}
 +inline bool take(std::atomic<unsigned>& count, unsigned limit)
 +{
@@ -103,7 +126,7 @@ No runtime behavior change unless explicitly enabled; readback is a separate swi
 +    if (!enabled())
 +        return;
 +    static std::atomic<unsigned> count { 0 };
-+    if (!take(count, 256))
++    if (!take(count, traceBudget()))
 +        return;
 +    auto identity = fdIdentity(fd);
 +    log("dmabuf_plane_identity", "stage=%s surface=%llu buffer=%llu commit=%llu plane=%u stat_ok=%d device=%llu inode=%llu",
@@ -113,7 +136,7 @@ No runtime behavior change unless explicitly enabled; readback is a separate swi
 +#define NURA_PRESENTATION_EVENT(event, ...) do { \
 +    if (NuraPresentation::enabled()) { \
 +        static std::atomic<unsigned> count { 0 }; \
-+        if (NuraPresentation::take(count, 256)) \
++        if (NuraPresentation::take(count, NuraPresentation::traceBudget())) \
 +            NuraPresentation::log(event, __VA_ARGS__); \
 +    } \
 +} while (false)
@@ -493,7 +516,7 @@ No runtime behavior change unless explicitly enabled; readback is a separate swi
 +    if (!enabled())
 +        return 0;
 +    static std::atomic<unsigned> samples { 0 }, readbacks { 0 };
-+    if (!take(samples, 256) || !sample)
++    if (!take(samples, traceBudget()) || !sample)
 +        return 0;
 +    auto* buffer = gst_sample_get_buffer(sample);
 +    if (!buffer)

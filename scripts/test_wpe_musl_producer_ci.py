@@ -110,7 +110,7 @@ class WpeMuslProducerCiTests(unittest.TestCase):
             self.assertNotEqual(plan(presentation, followup).returncode, 0)
         self.assertIn("inputs.media_followup_trace", self.workflow)
         self.assertIn("-e CI_WPE_MEDIA_FOLLOWUP_TRACE=", self.workflow)
-        self.assertIn("5657e19a2682c08b8122feaa933b456427aac6d8e28a8cb2ef3d832a00798c90",
+        self.assertIn("ea286221f96f08ad70f18733188b713f753814a44da21ee7e3abe3cdfc01e7d7",
                       plan("1", "1").stdout)
 
     def test_build_is_bounded_and_preserves_failure_status(self):

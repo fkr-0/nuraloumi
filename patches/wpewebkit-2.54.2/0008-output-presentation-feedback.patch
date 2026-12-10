@@ -71,7 +71,7 @@
 +    // diagnostic log. Report truncation once rather than silently dropping it.
 +    static std::atomic<unsigned> requested { 0 };
 +    static std::atomic<bool> exhausted { false };
-+    if (!NuraPresentation::take(requested, 256)) {
++    if (!NuraPresentation::take(requested, NuraPresentation::traceBudget())) {
 +        if (!exhausted.exchange(true, std::memory_order_relaxed))
 +            NuraPresentation::log("output_feedback_lost", "commit=%llu reason=trace_budget_exhausted", static_cast<unsigned long long>(commit));
 +        return;
