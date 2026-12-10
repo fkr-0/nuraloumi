@@ -26,7 +26,7 @@ python3 - "$scratch" <<'"'"'PY'"'"'
 import pathlib, sys, tarfile
 root=pathlib.Path(sys.argv[1])
 paths=set()
-for patch in pathlib.Path("/work/patches/wpewebkit-2.54.2").glob("000[14567]-*.patch"):
+for patch in pathlib.Path("/work/patches/wpewebkit-2.54.2").glob("000[145678]-*.patch"):
     for line in patch.read_text().splitlines():
         if line.startswith("--- a/"):
             paths.add("wpewebkit-2.54.2/"+line[6:])

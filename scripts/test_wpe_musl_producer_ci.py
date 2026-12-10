@@ -99,8 +99,8 @@ class WpeMuslProducerCiTests(unittest.TestCase):
             return subprocess.run(["sh", str(ROOT / "scripts/wpe-source-profile.sh"),
                                    "plan", str(ROOT)], env=env, capture_output=True, text=True)
         for presentation, followup, expected in (("0", "0", [1, 4]),
-                                                  ("1", "0", [1, 4, 5]),
-                                                  ("1", "1", [1, 4, 5, 6, 7])):
+                                                  ("1", "0", [1, 4, 5, 8]),
+                                                  ("1", "1", [1, 4, 5, 6, 7, 8])):
             result = plan(presentation, followup)
             self.assertEqual(result.returncode, 0, result.stderr)
             actual = [int(line[6:10]) for line in result.stdout.splitlines()
