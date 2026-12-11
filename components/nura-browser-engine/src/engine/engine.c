@@ -8,6 +8,8 @@
 #include <nurabrowser/contract.h>
 #include <wpe/wpe-platform.h>
 
+#include "lite-player.h"
+
 #include <errno.h>
 #include <json-glib/json-glib.h>
 #include <math.h>
@@ -356,6 +358,7 @@ activate_webkit_tab(WebKitWebView *old, WebKitWebView *next,
                              G_CALLBACK(on_display_disconnected), engine);
     }
     if (!g_object_get_data(G_OBJECT(next), "nura-engine-signals")) {
+        nura_install_lite_player(next);
         g_signal_connect(next, "web-process-terminated",
                          G_CALLBACK(on_web_process_terminated), engine);
         g_signal_connect(next, "load-failed", G_CALLBACK(on_load_failed), engine);
@@ -641,6 +644,7 @@ nurabrowser_engine_run(const NuraBrowserOptions *options)
         goto done;
     }
 
+    nura_install_lite_player(engine.context.view);
     engine.wpe_view = webkit_web_view_get_wpe_view(engine.context.view);
     if (!engine.wpe_view) {
         g_printerr("nura-browser: WPEPlatform view unavailable (verify WPE 2.54+ build)\n");
