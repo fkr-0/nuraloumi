@@ -148,6 +148,7 @@ static const char media_probe_script[] =
     "audioTrackCount:v && v.audioTracks ? v.audioTracks.length : null,"
     "audioDecodedBytes:v && Number.isFinite(v.webkitAudioDecodedByteCount) ? v.webkitAudioDecodedByteCount : null,"
     "bufferedAhead:v && b ? v.buffered.end(b-1)-v.currentTime : null,"
+    "liteVideo:!!(v && v.classList.contains('nura-lite-media') && v.parentElement && v.parentElement.classList.contains('nura-lite-player')),"
     "iframeCount:document.querySelectorAll('iframe').length,"
     "audioCount:document.querySelectorAll('audio').length})"
     "})()";
@@ -160,7 +161,7 @@ sanitize_media_probe_json(const char *json)
     static const char * const booleans[] = {
         "mse", "mseH264Aac", "nativeHls", "networkError", "mediaError",
         "playRejected", "stalled", "playingEvent", "playing", "seeking",
-        "h264aac", "paused", "muted"
+        "h264aac", "paused", "muted", "liteVideo"
     };
     static const char * const numbers[] = {
         "videoCount", "monotonicMs", "readyState", "networkState",
