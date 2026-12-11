@@ -258,6 +258,21 @@ fn wayland_socket(runtime: &Path, display: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+// Only these explicit opt-ins may cross the sanitized regular-launch
+// environment. Do not copy arbitrary WebKit, GStreamer or loader settings.
+fn configure_lite_environment(
+    command: &mut Command,
+    lite: Option<&std::ffi::OsStr>,
+    native_hls: Option<&std::ffi::OsStr>,
+) {
+    if lite == Some(std::ffi::OsStr::new("1")) {
+        command.env("NURABROWSER_LITE_VIDEO", "1");
+        if native_hls == Some(std::ffi::OsStr::new("1")) {
+            command.env("WEBKIT_GST_ENABLE_HLS_SUPPORT", "1");
+        }
+    }
+}
+
 /// Connect to an existing private socket or start our packaged engine. Never
 /// steal a pre-existing socket or start against an unsafe runtime directory.
 pub fn connect_or_start(
@@ -317,6 +332,11 @@ pub fn connect_or_start(
             command.env(key, value);
         }
     }
+    configure_lite_environment(
+        &mut command,
+        env::var_os("NURABROWSER_LITE_VIDEO").as_deref(),
+        env::var_os("WEBKIT_GST_ENABLE_HLS_SUPPORT").as_deref(),
+    );
     let child = command
         .spawn()
         .map_err(|_| "Could not start qualified native NuraBrowser engine")?;
@@ -492,6 +512,36 @@ mod tests {
         )
         .unwrap();
         assert!(launch_plan(&root).is_err());
+    }
+
+    #[test]
+    fn lite_environment_is_explicit_and_scoped() {
+        use std::ffi::OsStr;
+        for (lite, hls, expected) in [
+            (None, None, vec![]),
+            (None, Some("1"), vec![]),
+            (Some("0"), Some("1"), vec![]),
+            (Some("true"), Some("1"), vec![]),
+            (Some("1"), None, vec![("NURABROWSER_LITE_VIDEO", "1")]),
+            (Some("1"), Some("0"), vec![("NURABROWSER_LITE_VIDEO", "1")]),
+            (
+                Some("1"),
+                Some("1"),
+                vec![
+                    ("NURABROWSER_LITE_VIDEO", "1"),
+                    ("WEBKIT_GST_ENABLE_HLS_SUPPORT", "1"),
+                ],
+            ),
+        ] {
+            let mut command = Command::new("nurabrowser-core");
+            command.env_clear();
+            configure_lite_environment(&mut command, lite.map(OsStr::new), hls.map(OsStr::new));
+            let actual: Vec<_> = command
+                .get_envs()
+                .map(|(key, value)| (key.to_str().unwrap(), value.unwrap().to_str().unwrap()))
+                .collect();
+            assert_eq!(actual, expected);
+        }
     }
 
     #[test]

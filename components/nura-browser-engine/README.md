@@ -62,7 +62,11 @@ GitHub, external CI, Git network or device operations without explicit approval.
 
 ### Opt-in Tagesschau lite video
 
-Set `NURABROWSER_LITE_VIDEO=1` before launching the engine. Unset (or `0`)
+Set `NURABROWSER_LITE_VIDEO=1` before launching the engine or the regular
+`nuraloumi-browser` launcher. On runtimes requiring explicit native HLS
+activation, also set `WEBKIT_GST_ENABLE_HLS_SUPPORT=1`. The regular launcher
+forwards only these exact opt-ins to a newly started engine; an existing
+engine keeps its launch configuration. Unset (or `0`)
 leaves ordinary site rendering unchanged. The top-frame document-start user
 script is restricted to HTTPS tagesschau.de and www.tagesschau.de. For an
 unmounted 16:9 `MediaPlayer` container with a main video HLS source in its
@@ -89,7 +93,10 @@ plugin). Check actual resolution and plugin selection in each run: a bitrate
 cap does not universally imply 360p for arbitrary ladders. Keep the optional
 `NURABROWSER_HLS_PROBE_C2` separate from ordinary use.
 
-Fixture tests (desktop WPE 2.54.2):
+Fixture tests (desktop WPE 2.54.2): Meson registers them automatically when
+the host GI modules are available. Configure with
+`-Dlite_player_fixtures=enabled` to require this dependency, or
+`-Dlite_player_fixtures=disabled` to omit the optional tests. Direct invocation:
 
     WEBKIT_GST_ENABLE_HLS_SUPPORT=1 /usr/bin/python3 components/nura-browser-engine/tests/test_lite_player_wpe.py
     WEBKIT_GST_ENABLE_HLS_SUPPORT=0 /usr/bin/python3 components/nura-browser-engine/tests/test_lite_player_wpe.py --no-native-hls

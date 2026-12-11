@@ -382,3 +382,17 @@ cargo run -p nuraloumi-shell --bin nuraloumi-menu -- --config examples/nuraloumi
 ```
 
 For deterministic menu/provider development, the existing fixtures under `examples/menu-fixtures/` remain available separately from user configuration.
+
+## Optional Tagesschau lite video
+
+For a newly started, qualified regular browser runtime:
+
+    NURABROWSER_LITE_VIDEO=1 WEBKIT_GST_ENABLE_HLS_SUPPORT=1 nuraloumi-browser
+
+Both flags are explicit opt-ins; no general WebKit/GStreamer environment
+forwarding is added. Native HLS support must actually be available, otherwise
+the site player is retained. The mode is off by default. A running engine is
+not reconfigured or restarted by opening another browser window; exit the
+owned browser session and start a fresh engine to change the mode. The
+private platform runtime and bitrate policy are independently qualified by
+the platform project.

@@ -85,3 +85,27 @@ test('browser-remote-client-host', shell,
 test('bookmarks-persistence-host', shell,
   args: [meson.project_source_root() / 'src/bookmarks/tests/run-host-tests.sh'],
   timeout: 120)
+
+# These are host-side tests of the exact embedded user content, independent
+# of the target ELF. Missing GI is optional unless explicitly enabled.
+lite_fixtures = get_option('lite_player_fixtures')
+if not lite_fixtures.disabled()
+  lite_probe = run_command(py, '-c',
+    'import gi; [gi.require_version(n, "2.0") for n in ("WPEPlatform", "WPEPlatformHeadless", "WPEWebKit")]; from gi.repository import WPEWebKit as W; assert (W.get_major_version(), W.get_minor_version(), W.get_micro_version()) == (2, 54, 2)',
+    check: false)
+  if lite_probe.returncode() == 0
+    lite_test = meson.project_source_root() / 'tests/test_lite_player_wpe.py'
+    test('lite-player-wpe-fixtures', py,
+      args: ['-B', lite_test],
+      env: ['WEBKIT_GST_ENABLE_HLS_SUPPORT=1'],
+      timeout: 120, is_parallel: false)
+    test('lite-player-wpe-no-native-hls', py,
+      args: ['-B', lite_test, '--no-native-hls'],
+      env: ['WEBKIT_GST_ENABLE_HLS_SUPPORT=0'],
+      timeout: 30, is_parallel: false)
+  elif lite_fixtures.enabled()
+    error('Lite player fixtures require host WPE 2.54.2 GI and headless platform')
+  else
+    message('Lite player WPE fixtures not registered: host WPE 2.54.2 GI unavailable')
+  endif
+endif
