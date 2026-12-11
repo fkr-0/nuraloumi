@@ -67,11 +67,19 @@ leaves ordinary site rendering unchanged. The top-frame document-start user
 script is restricted to HTTPS tagesschau.de and www.tagesschau.de. For an
 unmounted 16:9 `MediaPlayer` container with a main video HLS source in its
 `data-v` JSON, it removes just that container from the site's bootstrap
-selector and inserts a native video and tap-to-toggle button. No timer,
+selector and inserts a native video and tap-to-toggle button. Native HLS
+capability is checked before modifying the container. A runtime without native
+HLS retains the original site player; the mode does not silently enable a
+global WebKit media setting. No timer,
 requestAnimationFrame, timeupdate listener or built-in media controls are
-introduced. The source is not set until the first tap. Inline/audio players,
-unknown schemas and already mounted players are left to the site. Native
-media errors are shown on the button; restart with the mode disabled for
+introduced. The source is not set until the first tap. The last user-started lite player
+is paused when another lite video is started; unrelated site players are not
+paused. Pending play requests can be canceled and stale promise completions
+cannot overwrite the current button state. Inline/audio players, unknown
+schemas and nonempty or already mounted players are left to the site. The
+initial observer also recognizes attributes assigned during page loading and
+disconnects at DOMContentLoaded; later dynamic insertions are not intercepted.
+Native media errors are shown on the button; restart with the mode disabled for
 ordinary player features (subtitles, audio rendition UI, seek, etc.). No
 URL rewriting, credentials, proxy, geo-unblocking or playlist pinning occurs.
 
@@ -83,9 +91,13 @@ cap does not universally imply 360p for arbitrary ladders. Keep the optional
 
 Fixture tests (desktop WPE 2.54.2):
 
-    /usr/bin/python3 components/nura-browser-engine/tests/test_lite_player_wpe.py
+    WEBKIT_GST_ENABLE_HLS_SUPPORT=1 /usr/bin/python3 components/nura-browser-engine/tests/test_lite_player_wpe.py
+    WEBKIT_GST_ENABLE_HLS_SUPPORT=0 /usr/bin/python3 components/nura-browser-engine/tests/test_lite_player_wpe.py --no-native-hls
 
 The fixture suite uses projected public page configurations and a mock of the
 observed bootstrap selector. It verifies source selection, untouched off and
-unsupported cases, header DOM and box geometry. It is not a full-site layout,
+unsupported cases, header DOM and box geometry, parser-time and delayed
+attributes, multi-video selection and pending-play/error races. C2 follows the
+last user-started lite video rather than blindly sampling the first DOM video.
+It is not a full-site layout,
 site-timer or 60-second playback qualification.

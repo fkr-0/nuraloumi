@@ -86,7 +86,7 @@ configure_webcodecs_compatibility(WebKitWebView *view, GError **error)
  * page text, resource name or error message is ever serialized. The numeric
  * frame counter deliberately remains null when the browser lacks its API. */
 static const char media_probe_script[] =
-    "(() => { const v=document.querySelector('video');"
+    "(() => { const selected=()=>document.querySelector('video.nura-lite-media.nura-lite-active')||document.querySelector('video');const v=selected();"
     "if(!window.__nuraC2State){"
     "const t={seq:0,events:[],bound:new WeakSet(),seen:new WeakSet(),"
     "lastVideo:null,lastState:null};window.__nuraC2State=t;"
@@ -96,7 +96,7 @@ static const char media_probe_script[] =
     "t.events.push([++t.seq,kind,Math.round(performance.now()),"
     "Number.isFinite(x.currentTime)?x.currentTime:null,!!x.paused,"
     "x.readyState,!!x.seeking]);if(t.events.length>12)t.events.shift()};"
-    "t.accept=(x,kind,e)=>{if(x!==document.querySelector('video')||"
+    "t.accept=(x,kind,e)=>{if(x!==selected()||"
     "t.seen.has(e))return;t.seen.add(e);t.record(x,kind)};"
     "types.forEach((name,index)=>document.addEventListener(name,e=>"
     "t.accept(e.target,index+1,e),true));"
