@@ -10,8 +10,9 @@ ordinary Rust/x86_64 build.
   use the S1 verified archive (SHA-256
   `a1428b67b77ff57b74a2d420058ef8ca6b46749c730059c207626f32cb6e706a`)
   and S1 portability patches. Preserve upstream license notices.
-- S3 surface commit `906c2408c6b077e1176e388898cb3a116aa351c2`.
-  The surface is not duplicated here. Build all native objects for the same ABI.
+- S3 surface source is retained at `445f99e8c9b09f2bbe131070cc05b34d36a1503c`
+  in the separate `components/nura-soie-wayland` directory. Build all native
+  objects for the same ABI; use a fresh patched source extraction for each ABI.
 - Run in the selected isolated Docker SDK with compiler, make, pkg-config,
   wayland-scanner/protocols, JSON-GLib, Wayland, xkbcommon, FreeType, PNG,
   GnuTLS, zlib, JPEG and optional Brotli development libraries.
@@ -19,6 +20,14 @@ ordinary Rust/x86_64 build.
   builds the pinned shell objects and static libsoie (HARFBUZZ=0) and links
   the S3 surface. For musl set `INTL_LIBS=-lintl`. The platform job supplies
   its own validated target compiler/flags and runtime dependency closure.
+  For a cross SDK, set `CC` to the target compiler executable and export
+  `CFLAGS` (ARMv7: `-O2 -march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard`).
+  Set `PKG_CONFIG_LIBDIR` and, if needed, `PKG_CONFIG_SYSROOT_DIR` to target-only
+  metadata; unset host `PKG_CONFIG_PATH`. The upstream Makefile and adapter
+  must see the same pkg-config selection. `XDG_SHELL_XML` may specify the
+  host-readable protocol XML; `wayland-scanner` runs on the build host.
+  Required JSON-GLib metadata is checked before any compilation. A linked
+  target build still requires separately qualified SDK and ELF/loader closure.
 - Package the executable as a root-owned regular non-writable-by-group/other
   file `/usr/libexec/nuraloumi/soie/nurasoie-core` under a trusted root-owned
   installation directory. The supervisor clears inherited loader and WPE
