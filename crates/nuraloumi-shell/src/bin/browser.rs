@@ -17,6 +17,12 @@ use nuraloumi_wayland::{
 use serde_json::{json, Value};
 use std::{env, path::PathBuf, process::ExitCode};
 
+// Exercise the real child guard through the chrome monitor without a WPE
+// installation, Wayland session, or another lane's activation adapter.
+#[cfg(test)]
+#[path = "../browser/supervisor.rs"]
+mod supervisor;
+
 #[derive(Default)]
 struct Options {
     config: Option<PathBuf>,
@@ -100,6 +106,60 @@ impl BrowserRpc for Connection {
             Self::Native(browser) => browser.request(command, argument),
             Self::Fixture(browser) => browser.request(command, argument),
         }
+    }
+}
+
+/// Keep the owned process's terminal status authoritative over subsequent
+/// RPC failures (or a replacement socket). The fixture/attached-engine path
+/// has no owned child and supplies a monitor which always returns None.
+struct MonitoredRpc<R, F> {
+    inner: R,
+    poll_engine: F,
+    terminal: Option<String>,
+}
+
+impl<R: BrowserRpc, F: FnMut() -> Option<String>> MonitoredRpc<R, F> {
+    fn new(inner: R, poll_engine: F) -> Self {
+        Self {
+            inner,
+            poll_engine,
+            terminal: None,
+        }
+    }
+
+    fn poll_terminal(&mut self) -> Option<&str> {
+        if self.terminal.is_none() {
+            self.terminal = (self.poll_engine)();
+        }
+        self.terminal.as_deref()
+    }
+
+    fn apply_terminal(&mut self, ui: &mut BrowserUi) -> bool {
+        let Some(message) = self.poll_terminal() else {
+            return false;
+        };
+        let changed = ui.status != message
+            || ui.page.is_loading
+            || ui.tabs.tabs.iter().any(|tab| tab.loading);
+        ui.status = message.to_owned();
+        ui.page.is_loading = false;
+        for tab in &mut ui.tabs.tabs {
+            tab.loading = false;
+        }
+        changed
+    }
+}
+
+impl<R: BrowserRpc, F: FnMut() -> Option<String>> BrowserRpc for MonitoredRpc<R, F> {
+    fn request(&mut self, command: &str, argument: Option<&str>) -> Result<Value, String> {
+        if let Some(message) = self.poll_terminal() {
+            return Err(message.to_owned());
+        }
+        let result = self.inner.request(command, argument);
+        if let Some(message) = self.poll_terminal() {
+            return Err(message.to_owned());
+        }
+        result
     }
 }
 
@@ -401,7 +461,7 @@ fn dispatch_until_event(backend: &mut WaylandBackend, loading: bool) -> Result<b
 
 fn run(
     mut ui: BrowserUi,
-    mut rpc: Connection,
+    mut rpc: MonitoredRpc<Connection, impl FnMut() -> Option<String>>,
     config: ShellConfig,
     headless: bool,
 ) -> Result<(), String> {
@@ -459,7 +519,10 @@ fn run(
     let mut scroll_offset = 0.0;
     loop {
         let tick = dispatch_until_event(&mut backend, ui.page.is_loading)?;
-        let mut redraw = tick && refresh_chrome_if_changed(&mut ui, &mut rpc);
+        let mut redraw = rpc.apply_terminal(&mut ui);
+        if tick && rpc.poll_terminal().is_none() {
+            redraw |= refresh_chrome_if_changed(&mut ui, &mut rpc);
+        }
         for event in backend.drain_events().collect::<Vec<_>>() {
             if event.surface.is_some() && event.surface != Some(surface) {
                 continue;
@@ -568,6 +631,9 @@ fn run(
                 redraw = true;
             }
         }
+        // Check even on busy input streams, and reapply the exact terminal
+        // status after actions which may have changed the model.
+        redraw |= rpc.apply_terminal(&mut ui);
         if redraw {
             // A changed menu/layout can recycle an item ID while a touch is
             // held; never apply the old gesture to that new snapshot.
@@ -641,12 +707,15 @@ fn main() -> ExitCode {
     let result = if args.fixture {
         let ui = BrowserUi::fixture();
         let rpc = Connection::Fixture(FixtureRpc::from_ui(&ui));
-        run(ui, rpc, config, args.headless)
+        run(ui, MonitoredRpc::new(rpc, || None), config, args.headless)
     } else {
-        nuraloumi_shell::browser::connect_or_start_default().and_then(|(mut client, _engine)| {
+        nuraloumi_shell::browser::connect_or_start_default().and_then(|(client, _engine)| {
+            // W1 owns activation.rs; integration replaces this callback with
+            // || engine.poll_terminal() once its owned-child adapter lands.
+            let mut rpc = MonitoredRpc::new(Connection::Native(client), || None);
             let mut ui = BrowserUi::default();
-            ui.refresh(&mut client)?;
-            run(ui, Connection::Native(client), config, args.headless)
+            ui.refresh(&mut rpc)?;
+            run(ui, rpc, config, args.headless)
         })
     };
     match result {
@@ -661,6 +730,104 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_status_survives_rpc_error_and_user_model_changes() {
+        use std::cell::Cell;
+        struct CountRpc<'a>(&'a Cell<usize>);
+        impl BrowserRpc for CountRpc<'_> {
+            fn request(&mut self, _: &str, _: Option<&str>) -> Result<Value, String> {
+                self.0.set(self.0.get() + 1);
+                Err("generic socket error".into())
+            }
+        }
+
+        let requests = Cell::new(0);
+        let dead = Cell::new(false);
+        let mut rpc = MonitoredRpc::new(CountRpc(&requests), || {
+            dead.get()
+                .then(|| "NuraBrowser engine exited (exit code 7)".into())
+        });
+        let mut ui = BrowserUi::fixture();
+        assert_eq!(
+            rpc.request("uri", None).unwrap_err(),
+            "generic socket error"
+        );
+        dead.set(true);
+        ui.page.is_loading = true;
+        ui.tabs.tabs[0].loading = true;
+        assert!(rpc.apply_terminal(&mut ui));
+        assert_eq!(ui.status, "NuraBrowser engine exited (exit code 7)");
+        assert!(!ui.page.is_loading && !ui.tabs.tabs[0].loading);
+        assert!(ui.menu().item_by_id("browser.status").is_some());
+        // A later probe or local action must not mask the observed exit.
+        dead.set(false);
+        ui.status = "local action".into();
+        assert_eq!(
+            rpc.request("uri", None).unwrap_err(),
+            "NuraBrowser engine exited (exit code 7)"
+        );
+        assert_eq!(requests.get(), 1);
+        assert!(rpc.apply_terminal(&mut ui));
+        assert!(!rpc.apply_terminal(&mut ui));
+    }
+
+    #[test]
+    fn owned_child_exit_after_successful_rpc_reaches_chrome() {
+        use std::{
+            io::Write,
+            os::{fd::OwnedFd, unix::net::UnixStream},
+            process::{Command, Stdio},
+            thread,
+            time::{Duration, Instant},
+        };
+        let (mut trigger, input) = UnixStream::pair().unwrap();
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", "read line; exit 7"])
+            .stdin(Stdio::from(OwnedFd::from(input)));
+        let mut engine = supervisor::OwnedEngine::spawn(&mut command).unwrap();
+        drop(command);
+        let mut ui = BrowserUi::fixture();
+        let fixture = FixtureRpc::from_ui(&ui);
+        let mut rpc = MonitoredRpc::new(fixture, move || engine.poll_terminal());
+        ui.refresh(&mut rpc).unwrap();
+        assert!(rpc.poll_terminal().is_none());
+
+        trigger.write_all(b"exit\n").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !rpc.apply_terminal(&mut ui) {
+            assert!(
+                Instant::now() < deadline,
+                "terminal child status not surfaced"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(ui.status, "NuraBrowser engine exited (exit code 7)");
+        assert_eq!(rpc.request("uri", None).unwrap_err(), ui.status);
+        assert!(ui.menu().item_by_id("browser.status").is_some());
+    }
+
+    #[test]
+    fn terminal_during_request_overrides_transport_error() {
+        use std::cell::Cell;
+        struct ExitRpc<'a>(&'a Cell<bool>);
+        impl BrowserRpc for ExitRpc<'_> {
+            fn request(&mut self, _: &str, _: Option<&str>) -> Result<Value, String> {
+                self.0.set(true);
+                Err("connection reset".into())
+            }
+        }
+        let dead = Cell::new(false);
+        let mut rpc = MonitoredRpc::new(ExitRpc(&dead), || {
+            dead.get()
+                .then(|| "NuraBrowser engine exited (signal 15)".into())
+        });
+        assert_eq!(
+            rpc.request("uri", None).unwrap_err(),
+            "NuraBrowser engine exited (signal 15)"
+        );
+    }
 
     fn tab_action(index: u8) -> MenuAction {
         MenuAction::Custom {
