@@ -1,7 +1,7 @@
 #[path = "../src/browser/supervisor.rs"]
 mod supervisor;
 use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, thread, time::Duration};
-use supervisor::{Session, State, Supervisor};
+use supervisor::{OwnedEngine, Session, State, Supervisor};
 
 fn fixture_dir() -> PathBuf {
     let path = std::env::temp_dir().join(format!(
@@ -61,6 +61,121 @@ fn crash_is_bounded_and_observable() {
     }
     assert!(matches!(s.state(), State::Failed(message) if message.contains("exited")));
 }
+fn owned(script: &str) -> OwnedEngine {
+    let mut command = std::process::Command::new("/bin/sh");
+    command.args(["-c", script]);
+    OwnedEngine::spawn(&mut command).unwrap()
+}
+
+fn await_terminal(engine: &mut OwnedEngine) -> String {
+    let start = std::time::Instant::now();
+    loop {
+        if let Some(message) = engine.poll_terminal() {
+            return message;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "child never exited"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn owned_normal_and_early_exit_report_actual_code() {
+    for code in [0, 7] {
+        let mut engine = owned(&format!("exit {code}"));
+        let terminal = await_terminal(&mut engine);
+        assert!(
+            terminal.contains(&format!("exit code {code}")),
+            "{terminal}"
+        );
+        assert_eq!(engine.poll_terminal().as_deref(), Some(terminal.as_str()));
+        engine.stop().unwrap();
+        engine.stop().unwrap();
+    }
+}
+
+#[test]
+fn owned_exit_after_ready_reports_actual_signal() {
+    use std::{
+        io::Write,
+        os::fd::OwnedFd,
+        os::unix::net::UnixStream,
+        process::{Command, Stdio},
+    };
+    let (mut trigger, input) = UnixStream::pair().unwrap();
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", "read line; kill -TERM $$"])
+        .stdin(Stdio::from(OwnedFd::from(input)));
+    let mut engine = OwnedEngine::spawn(&mut command).unwrap();
+    // Stand-in for successful IPC readiness while the child remains alive.
+    assert_eq!(engine.poll_terminal(), None);
+    trigger.write_all(b"exit\n").unwrap();
+    assert!(await_terminal(&mut engine).contains("signal 15"));
+}
+
+#[test]
+fn cancellation_repeated_teardown_and_unrelated_child() {
+    let mut unrelated = owned("exec sleep 30");
+    let mut engine = owned("exec sleep 30");
+    assert_eq!(engine.poll_terminal(), None);
+    let start = std::time::Instant::now();
+    engine.stop().unwrap();
+    engine.stop().unwrap();
+    assert!(start.elapsed() < Duration::from_secs(2));
+    assert!(engine.poll_terminal().unwrap().contains("signal"));
+    assert_eq!(unrelated.poll_terminal(), None);
+    unrelated.stop().unwrap();
+}
+
+#[test]
+fn exited_leader_cleanup_closes_inherited_helper_stream() {
+    use std::{
+        io::{Read, Write},
+        os::fd::OwnedFd,
+        os::unix::net::UnixStream,
+        process::{Command, Stdio},
+    };
+    let (mut observed, output) = UnixStream::pair().unwrap();
+    observed
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let (mut trigger, input) = UnixStream::pair().unwrap();
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", "sleep 30 </dev/null & printf R; read line; exit 7"])
+        .stdin(Stdio::from(OwnedFd::from(input)))
+        .stdout(Stdio::from(OwnedFd::from(output)));
+    let mut engine = OwnedEngine::spawn(&mut command).unwrap();
+    drop(command);
+    let mut ready = [0];
+    observed.read_exact(&mut ready).unwrap();
+    assert_eq!(&ready, b"R");
+    assert_eq!(engine.poll_terminal(), None);
+    trigger.write_all(b"exit\n").unwrap();
+    trigger
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    // The leader has closed its private input, but its helper still holds
+    // stdout. This falsifies direct-child-only teardown before cleanup.
+    assert_eq!(trigger.read(&mut ready).unwrap(), 0);
+    observed
+        .set_read_timeout(Some(Duration::from_millis(50)))
+        .unwrap();
+    assert!(
+        matches!(observed.read(&mut ready), Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut))
+    );
+    observed
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    assert!(await_terminal(&mut engine).contains("exit code 7"));
+    // EOF proves that the helper no longer retains the inherited descriptor.
+    assert_eq!(observed.read(&mut ready).unwrap(), 0);
+    engine.stop().unwrap();
+}
+
 #[test]
 fn restore_preserves_order_and_active_tab() {
     let dir = fixture_dir();
