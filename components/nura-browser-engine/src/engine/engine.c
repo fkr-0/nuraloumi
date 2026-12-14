@@ -9,6 +9,7 @@
 #include <wpe/wpe-platform.h>
 
 #include "lite-player.h"
+#include "../navigation/startup.h"
 
 #include <errno.h>
 #include <json-glib/json-glib.h>
@@ -27,8 +28,6 @@ typedef struct {
     gboolean nav_attached;
     gboolean control_started;
     gboolean require_load_completion;
-    gboolean load_finished;
-    gboolean load_failed;
     guint sigint_source;
     guint sigterm_source;
     guint timer_source;
@@ -378,8 +377,9 @@ on_wpe_closed(WPEView *view, gpointer user_data)
         return; /* Hidden tabs cannot poison the active tab status. */
     /* A closed view before the headless CI deadline is not a successful
      * stability test, even if a load-finished event arrived earlier. */
-    request_stop(engine, engine->require_load_completion ? EXIT_FAILURE
-                                                         : EXIT_SUCCESS);
+    request_stop(engine, (engine->require_load_completion ||
+                          !nurabrowser_nav_initial_load_succeeded(&engine->context))
+                         ? EXIT_FAILURE : EXIT_SUCCESS);
 }
 
 static void
@@ -388,6 +388,7 @@ on_web_process_terminated(WebKitWebView *view,
                           gpointer user_data)
 {
     NuraBrowserEngine *engine = user_data;
+    nurabrowser_nav_view_terminated(&engine->context, view);
     if (view != engine->context.view)
         return;
     const char *detail = "unexpected termination";
@@ -416,7 +417,6 @@ on_load_failed(WebKitWebView *view, WebKitLoadEvent stage,
     NuraBrowserEngine *engine = user_data;
     if (view != engine->context.view)
         return FALSE;
-    engine->load_failed = TRUE;
     /* Avoid error->message: some transport errors embed the full URI. */
     g_warning("NuraBrowser: navigation load failed at stage %d (domain=%s, code=%d)",
               (int)stage, error ? g_quark_to_string(error->domain) : "unknown",
@@ -432,19 +432,8 @@ on_load_changed(WebKitWebView *view, WebKitLoadEvent stage, gpointer user_data)
     NuraBrowserEngine *engine = user_data;
     if (view != engine->context.view)
         return;
-    /* Each navigation attempt owns its own failure/result state. A failed
-     * earlier load must not poison a later successful headless qualification.
-     * Conversely load-failed is scoped to the in-flight navigation. */
-    if (stage == WEBKIT_LOAD_STARTED) {
-        engine->load_finished = FALSE;
-        engine->load_failed = FALSE;
-    }
-    if (stage == WEBKIT_LOAD_FINISHED) {
-        engine->load_finished = TRUE;
-        /* Do not log the URI: page URLs may contain credentials or secrets. */
-        g_message("NuraBrowser: WebKit load-finished (failed=%s)",
-                  engine->load_failed ? "yes" : "no");
-    }
+    if (stage == WEBKIT_LOAD_STARTED)
+        g_message("NuraBrowser: WebKit load-started");
 }
 
 static void
@@ -461,8 +450,9 @@ on_sigint(gpointer user_data)
 {
     NuraBrowserEngine *engine = user_data;
     engine->sigint_source = 0;
-    request_stop(engine, engine->require_load_completion ? EXIT_FAILURE
-                                                         : EXIT_SUCCESS);
+    request_stop(engine, (engine->require_load_completion ||
+                          !nurabrowser_nav_initial_load_succeeded(&engine->context))
+                         ? EXIT_FAILURE : EXIT_SUCCESS);
     return G_SOURCE_REMOVE;
 }
 
@@ -471,8 +461,9 @@ on_sigterm(gpointer user_data)
 {
     NuraBrowserEngine *engine = user_data;
     engine->sigterm_source = 0;
-    request_stop(engine, engine->require_load_completion ? EXIT_FAILURE
-                                                         : EXIT_SUCCESS);
+    request_stop(engine, (engine->require_load_completion ||
+                          !nurabrowser_nav_initial_load_succeeded(&engine->context))
+                         ? EXIT_FAILURE : EXIT_SUCCESS);
     return G_SOURCE_REMOVE;
 }
 
@@ -481,10 +472,8 @@ on_ci_timeout(gpointer user_data)
 {
     NuraBrowserEngine *engine = user_data;
     engine->timer_source = 0;
-    if (!engine->load_finished || engine->load_failed) {
-        g_warning("NuraBrowser: headless CI deadline failed (load-finished=%s, load-failed=%s)",
-                  engine->load_finished ? "yes" : "no",
-                  engine->load_failed ? "yes" : "no");
+    if (!nurabrowser_nav_active_load_succeeded(&engine->context)) {
+        g_warning("NuraBrowser: headless CI deadline failed (active navigation not successful)");
         request_stop(engine, EXIT_FAILURE);
     } else {
         g_message("NuraBrowser: headless CI PASS (load-finished, no load failure, deadline reached)");
@@ -632,7 +621,13 @@ nurabrowser_engine_run(const NuraBrowserOptions *options)
         }
     }
 
+    g_message("NuraBrowser: startup phase=view-construction");
     engine.context.loop = g_main_loop_new(NULL, FALSE);
+    engine.sigint_source = g_unix_signal_add(SIGINT, on_sigint, &engine);
+    engine.sigterm_source = g_unix_signal_add(SIGTERM, on_sigterm, &engine);
+    if (options->exit_after_ms)
+        engine.timer_source = g_timeout_add(options->exit_after_ms,
+                                            on_ci_timeout, &engine);
     engine.context.view = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW,
                                                        NULL));
     if (!engine.context.view) {
@@ -640,6 +635,8 @@ nurabrowser_engine_run(const NuraBrowserOptions *options)
         goto done;
     }
 
+    if (engine.stopping)
+        goto done;
     if (!configure_webcodecs_compatibility(engine.context.view, &error)) {
         g_printerr("nura-browser: media compatibility: %s\n", error->message);
         goto done;
@@ -669,24 +666,24 @@ nurabrowser_engine_run(const NuraBrowserOptions *options)
     g_object_set_data(G_OBJECT(engine.context.view),
                       "nura-engine-signals", GINT_TO_POINTER(1));
 
-    nurabrowser_nav_attach(&engine.context);
+    g_message("NuraBrowser: startup phase=navigation");
+    nurabrowser_nav_attach_initial(&engine.context,
+        options->url_explicit || options->no_control ? options->url : NULL);
     engine.nav_attached = TRUE;
     nurabrowser_nav_set_activate_view(&engine.context, activate_webkit_tab, &engine);
+    if (engine.stopping)
+        goto done;
 
     if (!options->no_control) {
+        g_message("NuraBrowser: startup phase=control-start");
         if (!nurabrowser_control_start(&engine.context, socket_path, &error)) {
             g_printerr("nura-browser: control startup failed: %s\n",
                        error ? error->message : "unknown error");
             goto done;
         }
         engine.control_started = TRUE;
+        g_message("NuraBrowser: startup phase=ipc-listening");
     }
-
-    engine.sigint_source = g_unix_signal_add(SIGINT, on_sigint, &engine);
-    engine.sigterm_source = g_unix_signal_add(SIGTERM, on_sigterm, &engine);
-    if (options->exit_after_ms)
-        engine.timer_source = g_timeout_add(options->exit_after_ms,
-                                            on_ci_timeout, &engine);
 
     /* Explicitly opt-in, independent from WebCodecs and composition. */
     if (g_strcmp0(g_getenv("NURABROWSER_HLS_PROBE_C2"), "1") == 0)
@@ -694,7 +691,7 @@ nurabrowser_engine_run(const NuraBrowserOptions *options)
 
     g_message("NuraBrowser: starting WPEPlatform '%s' (control %s)",
               options->platform, options->no_control ? "off" : "on");
-    webkit_web_view_load_uri(engine.context.view, options->url);
+    g_message("NuraBrowser: startup phase=main-loop");
     if (!engine.stopping)
         g_main_loop_run(engine.context.loop);
     if (!engine.stopping)

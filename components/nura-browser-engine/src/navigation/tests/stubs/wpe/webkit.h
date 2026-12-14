@@ -37,6 +37,7 @@ void webkit_web_view_stop_loading(WebKitWebView *view);
 WebKitWebView *fake_webkit_view_new(void);
 void fake_webkit_set_title(WebKitWebView *view, const gchar *title);
 void fake_webkit_finish_load(WebKitWebView *view);
+void fake_webkit_fail_load(WebKitWebView *view);
 guint fake_webkit_reload_count(WebKitWebView *view);
 
 G_END_DECLS

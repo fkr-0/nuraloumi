@@ -10,19 +10,22 @@ class HeadlessLifecycleTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.source = (ROOT / "src/engine/engine.c").read_text()
+        cls.navigation = (ROOT / "src/navigation/navigation.c").read_text()
 
     def test_cannot_pass_without_load_finished(self):
         src = self.source
-        self.assertIn("engine->load_finished = TRUE;", src)
-        self.assertIn("engine->load_failed = TRUE;", src)
-        self.assertIn("if (!engine->load_finished || engine->load_failed)", src)
+        self.assertIn("tab->load_status = LOAD_FINISHED;", self.navigation)
+        self.assertIn("tab->load_status = LOAD_FAILED;", self.navigation)
+        self.assertIn("if (!nurabrowser_nav_active_load_succeeded(&engine->context))", src)
         self.assertIn("request_stop(engine, EXIT_FAILURE);", src)
         self.assertIn("headless CI PASS", src)
 
     def test_loaded_state_is_connected_to_real_webkit_signals(self):
         src = self.source
         self.assertRegex(src, r'void\s+on_load_changed\s*\(\s*WebKitWebView')
-        self.assertIn("stage == WEBKIT_LOAD_FINISHED", src)
+        self.assertIn("event == WEBKIT_LOAD_FINISHED", self.navigation)
+        self.assertIn("G_CALLBACK(load_changed)", self.navigation)
+        self.assertIn("G_CALLBACK(load_failed)", self.navigation)
         self.assertIn('"load-changed",', src)
         self.assertIn("G_CALLBACK(on_load_changed)", src)
         self.assertIn('"load-failed",', src)
@@ -36,7 +39,9 @@ class HeadlessLifecycleTest(unittest.TestCase):
                 rf"\b{event}\s*\([^)]*\)\s*\{{(.*?)\n\}}", src, re.DOTALL
             )
             self.assertIsNotNone(body, event)
-            self.assertIn("require_load_completion ? EXIT_FAILURE", body.group(1))
+            self.assertIn("engine->require_load_completion ||", body.group(1))
+            self.assertIn("!nurabrowser_nav_initial_load_succeeded", body.group(1))
+            self.assertIn("? EXIT_FAILURE : EXIT_SUCCESS", body.group(1))
         self.assertNotIn("engine.stopping ? engine.result : EXIT_SUCCESS", src)
 
 
