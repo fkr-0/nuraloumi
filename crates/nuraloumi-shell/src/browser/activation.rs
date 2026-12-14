@@ -16,6 +16,7 @@ use std::{
     },
     path::{Component, Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -273,6 +274,107 @@ fn configure_lite_environment(
     }
 }
 
+// A successful URI RPC is evidence only of IPC. The initial_load field is
+// latched by the native engine, independently of the currently selected tab.
+fn initial_load_status(reply: &Value) -> Result<bool, String> {
+    match reply["initial_load"].as_str() {
+        Some("finished") => Ok(true),
+        Some("pending") => Ok(false),
+        Some("failed") => Err("NuraBrowser initial page load failed".into()),
+        _ => Err("NuraBrowser initial page readiness is unavailable".into()),
+    }
+}
+
+fn check_starting_child(session: &mut EngineSession) -> Result<(), String> {
+    if let Some(child) = session.owned.as_mut() {
+        if let Some(exit) = child
+            .try_wait()
+            .map_err(|_| "Cannot inspect browser engine process")?
+        {
+            return Err(format!(
+                "NuraBrowser engine exited before initial page readiness ({})",
+                exit.signal().map_or_else(
+                    || format!("exit code {:?}", exit.code()),
+                    |signal| format!("signal {signal}"),
+                )
+            ));
+        }
+    }
+    Ok(())
+}
+
+// The startup deadline is measured outside the engine/GLib main loop. Keep
+// at most one read-only URI probe in flight; even an unresponsive RPC cannot
+// extend the caller's deadline. The owned engine is dropped on failure.
+fn wait_for_initial_load(
+    runtime: &Path,
+    socket: &Path,
+    session: &mut EngineSession,
+    until: Instant,
+) -> Result<NativeBrowser, String> {
+    let mut ipc_ready = false;
+    let deadline_error = |ipc| {
+        if ipc {
+            "NuraBrowser initial page readiness deadline exceeded (IPC ready)"
+        } else {
+            "NuraBrowser engine IPC readiness deadline exceeded"
+        }
+    };
+    loop {
+        check_starting_child(session)?;
+        if Instant::now() >= until {
+            return Err(deadline_error(ipc_ready).into());
+        }
+        match fs::symlink_metadata(socket) {
+            Ok(meta) => {
+                if !meta.file_type().is_socket() {
+                    return Err("Browser engine created an unsafe IPC socket".into());
+                }
+                if let Ok(mut client) = NativeBrowser::at_runtime_dir(runtime) {
+                    let (tx, rx) = mpsc::sync_channel(1);
+                    let probe = thread::Builder::new()
+                        .name("nura-startup-uri".into())
+                        .spawn(move || {
+                            let reply = client.request("uri", None);
+                            let _ = tx.send((client, reply));
+                        })
+                        .map_err(|_| "Cannot start browser readiness probe")?;
+                    let result = loop {
+                        check_starting_child(session)?;
+                        let remaining = until.saturating_duration_since(Instant::now());
+                        if remaining.is_zero() {
+                            return Err(deadline_error(ipc_ready).into());
+                        }
+                        match rx.recv_timeout(remaining.min(POLL)) {
+                            Ok(value) => break Some(value),
+                            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break None,
+                        }
+                    };
+                    let _ = probe.join();
+                    check_starting_child(session)?;
+                    if Instant::now() >= until {
+                        return Err(deadline_error(ipc_ready).into());
+                    }
+                    if let Some((client, Ok(reply))) = result {
+                        if !ipc_ready {
+                            eprintln!("NuraBrowser: startup phase=ipc-ready");
+                            ipc_ready = true;
+                        }
+                        if initial_load_status(&reply)? {
+                            eprintln!("NuraBrowser: startup phase=initial-page-ready");
+                            return Ok(client);
+                        }
+                    }
+                }
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(_) => return Err("Cannot inspect browser engine socket".into()),
+        }
+        thread::sleep(POLL.min(until.saturating_duration_since(Instant::now())));
+    }
+}
+
 /// Connect to an existing private socket or start our packaged engine. Never
 /// steal a pre-existing socket or start against an unsafe runtime directory.
 pub fn connect_or_start(
@@ -286,13 +388,19 @@ pub fn connect_or_start(
     {
         return Err("WebKit sandbox disabling is forbidden".into());
     }
+    let until = Instant::now()
+        .checked_add(deadline)
+        .ok_or("Invalid browser startup deadline")?;
     let plan = launch_plan(root)?;
     let socket = checked_socket_path(runtime)?;
     wayland_socket(runtime, display)?;
     match fs::symlink_metadata(&socket) {
         Ok(_) => {
+            // Existing sessions are never adopted or killed. Preserve the
+            // ordinary attach contract; this is not a new process startup.
             let mut client = NativeBrowser::at_runtime_dir(runtime)?;
             client.request("uri", None)?;
+            eprintln!("NuraBrowser: existing engine IPC attached (not a startup qualification)");
             return Ok((client, EngineSession { owned: None }));
         }
         Err(error) if error.kind() == ErrorKind::NotFound => {}
@@ -301,7 +409,6 @@ pub fn connect_or_start(
     let mut command = Command::new(&plan.engine);
     command
         .arg("--platform=wayland")
-        .arg("--url=about:blank")
         .env_clear()
         .env("XDG_RUNTIME_DIR", runtime)
         .env("WAYLAND_DISPLAY", display)
@@ -337,46 +444,16 @@ pub fn connect_or_start(
         env::var_os("NURABROWSER_LITE_VIDEO").as_deref(),
         env::var_os("WEBKIT_GST_ENABLE_HLS_SUPPORT").as_deref(),
     );
+    if Instant::now() >= until {
+        return Err("NuraBrowser startup deadline exceeded before spawn".into());
+    }
+    eprintln!("NuraBrowser: startup phase=spawn");
     let child = command
         .spawn()
         .map_err(|_| "Could not start qualified native NuraBrowser engine")?;
     let mut session = EngineSession { owned: Some(child) };
-    let started = Instant::now();
-    loop {
-        if let Some(exit) = session
-            .owned
-            .as_mut()
-            .expect("owned engine while starting")
-            .try_wait()
-            .map_err(|_| "Cannot inspect browser engine process")?
-        {
-            return Err(format!(
-                "NuraBrowser engine exited before IPC readiness ({})",
-                exit.signal().map_or_else(
-                    || format!("exit code {:?}", exit.code()),
-                    |signal| format!("signal {signal}"),
-                )
-            ));
-        }
-        match fs::symlink_metadata(&socket) {
-            Ok(meta) => {
-                if !meta.file_type().is_socket() {
-                    return Err("Browser engine created an unsafe IPC socket".into());
-                }
-                if let Ok(mut client) = NativeBrowser::at_runtime_dir(runtime) {
-                    if client.request("uri", None).is_ok() {
-                        return Ok((client, session));
-                    }
-                }
-            }
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(_) => return Err("Cannot inspect browser engine socket".into()),
-        }
-        if started.elapsed() >= deadline {
-            return Err("NuraBrowser engine IPC readiness deadline exceeded".into());
-        }
-        thread::sleep(POLL);
-    }
+    let client = wait_for_initial_load(runtime, &socket, &mut session, until)?;
+    Ok((client, session))
 }
 
 pub fn connect_or_start_default() -> Result<(NativeBrowser, EngineSession), String> {
@@ -542,6 +619,119 @@ mod tests {
                 .collect();
             assert_eq!(actual, expected);
         }
+    }
+
+    fn readiness_listener(runtime: &Path) -> (PathBuf, UnixListener) {
+        let socket = checked_socket_path(runtime).unwrap();
+        let listener = UnixListener::bind(&socket).unwrap();
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+        (socket, listener)
+    }
+
+    fn reply_status(listener: &UnixListener, status: &str) {
+        let (mut conn, _) = listener.accept().unwrap();
+        let mut request = [0_u8; 256];
+        let count = conn.read(&mut request).unwrap();
+        assert!(std::str::from_utf8(&request[..count])
+            .unwrap()
+            .contains("\"uri\""));
+        writeln!(
+            conn,
+            "{}",
+            serde_json::json!({"ok": true, "result": {"uri": "about:blank", "initial_load": status}})
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn startup_waits_for_initial_load_not_first_uri_reply() {
+        let temp = TemporaryTree::new();
+        let runtime = temp.directory("runtime");
+        let (socket, listener) = readiness_listener(&runtime);
+        let worker = thread::spawn(move || {
+            reply_status(&listener, "pending");
+            reply_status(&listener, "finished");
+        });
+        let mut session = EngineSession { owned: None };
+        assert!(wait_for_initial_load(
+            &runtime,
+            &socket,
+            &mut session,
+            Instant::now() + Duration::from_secs(2)
+        )
+        .is_ok());
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn startup_rejects_failed_and_legacy_load_status() {
+        assert!(initial_load_status(&serde_json::json!({"uri": "about:blank"})).is_err());
+        let temp = TemporaryTree::new();
+        let runtime = temp.directory("runtime");
+        let (socket, listener) = readiness_listener(&runtime);
+        let worker = thread::spawn(move || {
+            reply_status(&listener, "pending");
+            reply_status(&listener, "failed");
+        });
+        let mut session = EngineSession { owned: None };
+        let result = wait_for_initial_load(
+            &runtime,
+            &socket,
+            &mut session,
+            Instant::now() + Duration::from_secs(2),
+        );
+        assert_eq!(
+            result.err().unwrap(),
+            "NuraBrowser initial page load failed"
+        );
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn startup_outer_deadline_bounds_stalled_rpc() {
+        let temp = TemporaryTree::new();
+        let runtime = temp.directory("runtime");
+        let (socket, listener) = readiness_listener(&runtime);
+        let worker = thread::spawn(move || {
+            reply_status(&listener, "pending");
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut request = [0_u8; 256];
+            let _ = conn.read(&mut request).unwrap();
+            thread::sleep(Duration::from_millis(700));
+        });
+        let mut session = EngineSession { owned: None };
+        let started = Instant::now();
+        let result = wait_for_initial_load(
+            &runtime,
+            &socket,
+            &mut session,
+            started + Duration::from_millis(220),
+        );
+        assert_eq!(
+            result.err().unwrap(),
+            "NuraBrowser initial page readiness deadline exceeded (IPC ready)"
+        );
+        assert!(started.elapsed() < Duration::from_millis(600));
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn startup_observes_owned_child_exit_before_page_ready() {
+        let temp = TemporaryTree::new();
+        let runtime = temp.directory("runtime");
+        let socket = checked_socket_path(&runtime).unwrap();
+        let child = Command::new("/bin/sh")
+            .args(["-c", "exit 7"])
+            .spawn()
+            .unwrap();
+        let mut session = EngineSession { owned: Some(child) };
+        let result = wait_for_initial_load(
+            &runtime,
+            &socket,
+            &mut session,
+            Instant::now() + Duration::from_secs(2),
+        );
+        assert!(result.err().unwrap().contains("exit code Some(7)"));
     }
 
     #[test]
