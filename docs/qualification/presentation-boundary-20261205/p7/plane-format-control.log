@@ -1,0 +1,4 @@
+renderer=llvmpipe (LLVM 19.1.7, 256 bits) version=OpenGL ES 2.0 Mesa 25.0.7-2+deb13u1 GL_EXT_texture_rg=1
+PASS L8 I420 4x4 asymmetric color, GL bottom-left row order, alpha=255
+PASS R8 control: red-only conversion identical; full-channel semantics differ from L8
+PASS falsifying black, wrong origin, wrong format and viewport!=attachment controls

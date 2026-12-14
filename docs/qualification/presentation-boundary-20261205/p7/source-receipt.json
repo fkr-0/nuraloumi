@@ -1,0 +1,128 @@
+{
+  "git": "fc8a5242284fc6b3c571c76af9f4ee1d0a037223",
+  "source_archive_sha256": "f3284e19e47fcb5ac8c63c2e1c113dbd65b2423eb8a545f5b345707829004f56",
+  "profile_patch_inventory": {
+    "patches/wpewebkit-2.54.2/0001-acceleratedsurface-depth-only-fallback.patch": {
+      "sha256": "d78199b298fc751b5b4085e4ec14a956984ce00b3683ff81b4ed88d9deca089d",
+      "affected_paths": [
+        "Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp"
+      ]
+    },
+    "patches/wpewebkit-2.54.2/0002-gstreamer-live-seekable-range.patch": {
+      "sha256": "687bfee379725d78ada6744840ac41d5623b9e23dc8f1439cb09bc64cd03cd35",
+      "affected_paths": [
+        "Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.h",
+        "Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp"
+      ]
+    },
+    "patches/wpewebkit-2.54.2/0003-jsc-reenable-armv7-baseline-jit.patch": {
+      "sha256": "c867d1739b114f084a164c82dfba8463ddffd6d277e754bc636ee8d04c7cbe01",
+      "affected_paths": [
+        "Source/JavaScriptCore/assembler/ARMv7Assembler.h",
+        "Source/JavaScriptCore/assembler/MacroAssemblerARMv7.h",
+        "Source/JavaScriptCore/bytecode/CodeBlockInlines.h",
+        "Source/JavaScriptCore/bytecode/InlineCacheCompiler.cpp",
+        "Source/JavaScriptCore/bytecode/InlineCacheCompiler.h",
+        "Source/JavaScriptCore/bytecode/Repatch.cpp",
+        "Source/JavaScriptCore/jit/AssemblyHelpers.h",
+        "Source/JavaScriptCore/jit/GCAwareJITStubRoutine.h",
+        "Source/JavaScriptCore/jit/JITInlineCacheGenerator.h",
+        "Source/JavaScriptCore/runtime/JSCJSValue.h",
+        "Source/JavaScriptCore/runtime/ScriptExecutable.cpp",
+        "Source/WTF/wtf/PlatformEnable.h"
+      ]
+    },
+    "patches/wpewebkit-2.54.2/0004-texturemapper-repaint-discriminator.patch": {
+      "sha256": "5d5d87476da26267f977fd81254349b47eb5ad27eef21df33f940eac0f47693b",
+      "affected_paths": [
+        "Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp"
+      ]
+    },
+    "patches/wpewebkit-2.54.2/0005-presentation-boundary-trace.patch": {
+      "sha256": "87f6f8d66d538c1aa1963a6655aa3acc047da2bdcbc6a4c8c75970d62c8d6c92",
+      "affected_paths": [
+        "Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferVideo.h",
+        "Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferVideo.cpp",
+        "Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp",
+        "Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp",
+        "Source/WebKit/UIProcess/wpe/AcceleratedBackingStore.cpp",
+        "Source/WebKit/WPEPlatform/wpe/wayland/WPEViewWayland.cpp",
+        "Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.h",
+        "Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp"
+      ]
+    }
+  },
+  "source_files": {
+    "Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp": {
+      "archive_sha256": "869ff0f11ce1e3a8a51b96f75708b6c094816a50e30fba2ab12aed9a35bacf99",
+      "inspection_copy_sha256": "869ff0f11ce1e3a8a51b96f75708b6c094816a50e30fba2ab12aed9a35bacf99",
+      "matches_archive": true,
+      "touched_by_profile_patches": []
+    },
+    "Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferRGB.cpp": {
+      "archive_sha256": "6fe0d1f8c86157601e9d031ad408c46de11f457df0027016a2337eb3cbbbf12d",
+      "inspection_copy_sha256": "6fe0d1f8c86157601e9d031ad408c46de11f457df0027016a2337eb3cbbbf12d",
+      "matches_archive": true,
+      "touched_by_profile_patches": []
+    },
+    "Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferVideo.cpp": {
+      "archive_sha256": "43d106963d3ff11129e8b5869b22b65880e9ac876a65f8a0540ec539ed392866",
+      "inspection_copy_sha256": "43d106963d3ff11129e8b5869b22b65880e9ac876a65f8a0540ec539ed392866",
+      "matches_archive": true,
+      "touched_by_profile_patches": [
+        "patches/wpewebkit-2.54.2/0005-presentation-boundary-trace.patch"
+      ]
+    },
+    "Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferYUV.cpp": {
+      "archive_sha256": "1332bfe57792780c48ab3135b91f18ec022967bed968a2bc88ce2edbe7185e2f",
+      "inspection_copy_sha256": "1332bfe57792780c48ab3135b91f18ec022967bed968a2bc88ce2edbe7185e2f",
+      "matches_archive": true,
+      "touched_by_profile_patches": []
+    },
+    "Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphicsGLib.cpp": {
+      "archive_sha256": "11f8a4fcb67720139f8d21dc1db39836d5e09422254b516be021b8b52121b9e7",
+      "inspection_copy_sha256": "11f8a4fcb67720139f8d21dc1db39836d5e09422254b516be021b8b52121b9e7",
+      "matches_archive": true,
+      "touched_by_profile_patches": []
+    },
+    "Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp": {
+      "archive_sha256": "7d80dcc34e7fdc73128aafda618dba15d8c52b9fcfcc3e20986474bd527a5a5c",
+      "inspection_copy_sha256": "7d80dcc34e7fdc73128aafda618dba15d8c52b9fcfcc3e20986474bd527a5a5c",
+      "matches_archive": true,
+      "touched_by_profile_patches": [
+        "patches/wpewebkit-2.54.2/0004-texturemapper-repaint-discriminator.patch",
+        "patches/wpewebkit-2.54.2/0005-presentation-boundary-trace.patch"
+      ]
+    },
+    "Source/ThirdParty/skia/src/gpu/ganesh/GrGpu.cpp": {
+      "archive_sha256": "accc007cc932b7ed1e11af420f5ff73ebc70563677ebad36bf8e8077fd99aae4",
+      "inspection_copy_sha256": "accc007cc932b7ed1e11af420f5ff73ebc70563677ebad36bf8e8077fd99aae4",
+      "matches_archive": true,
+      "touched_by_profile_patches": []
+    },
+    "Source/ThirdParty/skia/src/gpu/ganesh/GrYUVABackendTextures.cpp": {
+      "archive_sha256": "fc94b2e3ac14e797ed8d0eee24215d49fd68a5e6f3fe86e590833a0ae368c58e",
+      "inspection_copy_sha256": "fc94b2e3ac14e797ed8d0eee24215d49fd68a5e6f3fe86e590833a0ae368c58e",
+      "matches_archive": true,
+      "touched_by_profile_patches": []
+    },
+    "Source/ThirdParty/skia/src/gpu/ganesh/gl/GrGLCaps.cpp": {
+      "archive_sha256": "bb72f97544e14106b61ccfaefbb42533931c1d4ed6a6f23d1b23616b94bcdfc6",
+      "inspection_copy_sha256": "bb72f97544e14106b61ccfaefbb42533931c1d4ed6a6f23d1b23616b94bcdfc6",
+      "matches_archive": true,
+      "touched_by_profile_patches": []
+    },
+    "Source/ThirdParty/skia/src/gpu/ganesh/gl/GrGLGpu.cpp": {
+      "archive_sha256": "e119a4be07a09d4ce6637fe6b85d0676b5b17343f822f4e3ceffcbd78918d0e8",
+      "inspection_copy_sha256": "e119a4be07a09d4ce6637fe6b85d0676b5b17343f822f4e3ceffcbd78918d0e8",
+      "matches_archive": true,
+      "touched_by_profile_patches": []
+    },
+    "Source/ThirdParty/skia/src/gpu/ganesh/image/SkImage_GaneshFactories.cpp": {
+      "archive_sha256": "7c0bc2706d71845d7c4fe16cc6a4b3bf9846ee84b04faebd68f16470d0b70b02",
+      "inspection_copy_sha256": "7c0bc2706d71845d7c4fe16cc6a4b3bf9846ee84b04faebd68f16470d0b70b02",
+      "matches_archive": true,
+      "touched_by_profile_patches": []
+    }
+  }
+}

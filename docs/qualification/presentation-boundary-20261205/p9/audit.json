@@ -1,0 +1,157 @@
+{
+  "physical-nonloop-trace": {
+    "inputs": {
+      "source": "fc8a5242284fc6b3c571c76af9f4ee1d0a037223",
+      "producer_manifest": "42042fda271a50718caa040dc39ee5ebfa6c540dc1c3bf9dba844b68c96c5c7d",
+      "original_archive": "6c77a130657716a10d2d5f770670f6b4c69342f17164d05f86ca562079575789",
+      "parent_manifest": "1ea146fd34db458ae53e68d29fc23b8260d8c172b8798c5c243660c32a6c92dd",
+      "member_manifest": "adce4b2b725aa9d24ad03626bc1ddc7a02012251eec7ed575a24fbf6751cccc8",
+      "archive": "e0a933b0a3fb35c4c18e82aca80208ba9f8e80551c590faf565135b75b31510c",
+      "fixture": "a697085fd5d17514a63b303e99cd3052c5e39b52a5431e2c39b0300cfcabbb0a",
+      "webprocess": "bb94634c5d7190a69b2a63280353b63b1807e01a315b70f82548aca25ac49e90",
+      "webkit": "7ed26d26ade55765df8f037e3fda95a728b5595e4db4fa2675def8375e4229ea",
+      "mesa": "f5f539495f61383971ac03def9b623d278874e4f1e9b3b773da62f6be3e19fe5",
+      "observer": "140428377c498f7f0c8bf67d7ea7a536fb87b352a147c9ab1960224ee522dc9e",
+      "admission": 9735,
+      "files": 609,
+      "transport": "verified identical runtime, new 30s nonloop fixture; metadata-only trace"
+    },
+    "hashes": {
+      "payload.tar.gz": "e0a933b0a3fb35c4c18e82aca80208ba9f8e80551c590faf565135b75b31510c",
+      "clip.mp4": "a697085fd5d17514a63b303e99cd3052c5e39b52a5431e2c39b0300cfcabbb0a",
+      "browser-guarded.sh": "c5df62064a25e492486f126cb4ad4e29fb245e43a032fe8d022ee0af6b35d9b2",
+      "evidence/grate/engine.log": "c8cac658c033bfd79087853678d83c6365280a9f1e27cec420cb6893a1713b10",
+      "evidence/grate/roi.jsonl": "eaec00bd90ca302235e6ad3d703cbf68d32d0c10780ac0af99eedeb60ab683a5",
+      "evidence/grate/roi.rgb24": "1dcfdc910bac053c2038415d6a3160ec848ed6f4d5b9e2f154a5ff3c10f3e0c6"
+    },
+    "events": {
+      "composition_begin": 256,
+      "composition_end": 256,
+      "export_sync": 256,
+      "gst_memory": 768,
+      "gst_sample": 256,
+      "ipc_frame_receive": 256,
+      "ipc_frame_send": 256,
+      "media_proxy_submit": 256,
+      "media_skia_image": 252,
+      "media_sync": 252,
+      "ui_dmabuf": 6,
+      "ui_dmabuf_plane": 6,
+      "ui_release": 256,
+      "wayland_commit": 256,
+      "wayland_frame_callback": 256,
+      "wayland_release": 256,
+      "web_dmabuf": 6,
+      "web_dmabuf_plane": 6
+    },
+    "matched_commit_receives": 254,
+    "unmatched_receives": 2,
+    "metadata_issues": {
+      "missing_wayland_release": 2,
+      "missing_ui_release": 2,
+      "missing_or_ambiguous_receive": 2
+    },
+    "layouts": {
+      "('1024', '768', '34325258', '0000000000000000', '1')": 1,
+      "('1276', '748', '34325258', '0000000000000000', '1')": 253
+    },
+    "mechanisms": {
+      "client_wait": 256
+    },
+    "planes": {
+      "('1024', '768', '4096', '0')": 1,
+      "('1276', '748', '5120', '0')": 253
+    },
+    "wire": {
+      "commit": 716,
+      "attach": 715,
+      "trace_attach_commit_join": 256
+    },
+    "lifetime": {
+      "release_before_next_send": 250
+    },
+    "roi_mid": {
+      "black": 800
+    },
+    "roi_mid_distinct": 1,
+    "pixel_join": "UNKNOWN: no matching validated export and Sway pixel readback"
+  },
+  "physical-nonloop-texmap": {
+    "inputs": {
+      "source": "fc8a5242284fc6b3c571c76af9f4ee1d0a037223",
+      "producer_manifest": "42042fda271a50718caa040dc39ee5ebfa6c540dc1c3bf9dba844b68c96c5c7d",
+      "original_archive": "6c77a130657716a10d2d5f770670f6b4c69342f17164d05f86ca562079575789",
+      "parent_manifest": "1ea146fd34db458ae53e68d29fc23b8260d8c172b8798c5c243660c32a6c92dd",
+      "member_manifest": "adce4b2b725aa9d24ad03626bc1ddc7a02012251eec7ed575a24fbf6751cccc8",
+      "archive": "e0a933b0a3fb35c4c18e82aca80208ba9f8e80551c590faf565135b75b31510c",
+      "fixture": "a697085fd5d17514a63b303e99cd3052c5e39b52a5431e2c39b0300cfcabbb0a",
+      "webprocess": "bb94634c5d7190a69b2a63280353b63b1807e01a315b70f82548aca25ac49e90",
+      "webkit": "7ed26d26ade55765df8f037e3fda95a728b5595e4db4fa2675def8375e4229ea",
+      "mesa": "f5f539495f61383971ac03def9b623d278874e4f1e9b3b773da62f6be3e19fe5",
+      "observer": "140428377c498f7f0c8bf67d7ea7a536fb87b352a147c9ab1960224ee522dc9e",
+      "admission": 9737,
+      "files": 609,
+      "transport": "verified identical runtime, new 30s nonloop fixture; metadata-only trace",
+      "experiment": "only WEBKIT_USE_SKIA_FOR_COMPOSITION=0"
+    },
+    "hashes": {
+      "payload.tar.gz": "e0a933b0a3fb35c4c18e82aca80208ba9f8e80551c590faf565135b75b31510c",
+      "clip.mp4": "a697085fd5d17514a63b303e99cd3052c5e39b52a5431e2c39b0300cfcabbb0a",
+      "browser-guarded.sh": "44aa69b130ce5aabfbe130e3f73dd1bb54d6fe9ee0c737643143ea175c70360a",
+      "evidence/grate/engine.log": "78e02f98d56f9e4f54360cc646f9611c691bd877b02e2a034153671c54576414",
+      "evidence/grate/roi.jsonl": "da806353b2ffd466f332cd48f2426d4aca964995760b41b03b8e53504b42bc22",
+      "evidence/grate/roi.rgb24": "8f8395c3e28c6bec3276d5193257b6fda474b4cf4aab965d6c7451fc531265fc"
+    },
+    "events": {
+      "composition_begin": 256,
+      "composition_end": 256,
+      "export_sync": 256,
+      "gst_memory": 768,
+      "gst_sample": 256,
+      "ipc_frame_receive": 256,
+      "ipc_frame_send": 256,
+      "media_paint": 246,
+      "media_proxy_submit": 256,
+      "media_sync": 246,
+      "ui_dmabuf": 6,
+      "ui_dmabuf_plane": 6,
+      "ui_release": 256,
+      "wayland_commit": 256,
+      "wayland_frame_callback": 256,
+      "wayland_release": 256,
+      "web_dmabuf": 6,
+      "web_dmabuf_plane": 6
+    },
+    "matched_commit_receives": 255,
+    "unmatched_receives": 1,
+    "metadata_issues": {
+      "missing_wayland_release": 1,
+      "missing_ui_release": 1,
+      "missing_or_ambiguous_receive": 1
+    },
+    "layouts": {
+      "('1024', '768', '34325258', '0000000000000000', '1')": 1,
+      "('1276', '748', '34325258', '0000000000000000', '1')": 254
+    },
+    "mechanisms": {
+      "client_wait": 256
+    },
+    "planes": {
+      "('1024', '768', '4096', '0')": 1,
+      "('1276', '748', '5120', '0')": 254
+    },
+    "wire": {
+      "commit": 712,
+      "attach": 711,
+      "trace_attach_commit_join": 256
+    },
+    "lifetime": {
+      "release_before_next_send": 252
+    },
+    "roi_mid": {
+      "nonblack": 800
+    },
+    "roi_mid_distinct": 616,
+    "pixel_join": "UNKNOWN: no matching validated export and Sway pixel readback"
+  }
+}
