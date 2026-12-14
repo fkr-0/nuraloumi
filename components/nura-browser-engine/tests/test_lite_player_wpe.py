@@ -6,6 +6,7 @@ bootstrap selector. This is not a full-site or sustained playback test.
 """
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import gi
@@ -196,6 +197,11 @@ def run(row, enabled, display, malformed=False, unrelated=False, case="normal", 
 
 
 def main():
+    # The fixture directly constructs a WebView, bypassing engine.c's guard.
+    # Do not let a developer/CI sandbox bypass produce a qualifying PASS.
+    if ('WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS' in os.environ or
+            os.environ.get('WEBKIT_USE_SANDBOX', '1') != '1'):
+        raise SystemExit('WPE fixture qualification requires the WebKit sandbox')
     parser=argparse.ArgumentParser()
     parser.add_argument('--no-native-hls',action='store_true')
     args=parser.parse_args()
