@@ -7,7 +7,10 @@
 #[path = "supervisor.rs"]
 mod supervisor;
 
-use super::{transport::checked_socket_path, BrowserRpc, NativeBrowser};
+use super::{
+    transport::{checked_backend_socket_path, checked_socket_path, Backend},
+    BrowserRpc, NativeBrowser,
+};
 use serde_json::Value;
 use std::{
     collections::BTreeSet,
@@ -21,6 +24,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+const SOIE_BUNDLE: &str = "/usr/libexec/nuraloumi/soie";
 pub const REGULAR_BUNDLE: &str = "/usr/libexec/nuraloumi/browser";
 const START_DEADLINE: Duration = Duration::from_secs(12);
 const POLL: Duration = Duration::from_millis(50);
@@ -29,14 +33,96 @@ const POLL: Duration = Duration::from_millis(50);
 /// are never adopted, killed, restarted or unlinked by this launcher.
 pub struct EngineSession {
     owned: Option<supervisor::OwnedEngine>,
+    soie_socket: Option<OwnedSocket>,
+}
+
+/// Only recorded after a successful RPC authenticated to our unreaped child.
+/// Never remove a pre-existing, replaced, or ownership-ambiguous socket.
+struct OwnedSocket {
+    path: PathBuf,
+    dev: u64,
+    ino: u64,
+}
+
+impl OwnedSocket {
+    fn record(path: &Path, observed: &fs::Metadata) -> Result<Self, String> {
+        let identity = Self {
+            path: path.to_owned(),
+            dev: observed.dev(),
+            ino: observed.ino(),
+        };
+        if !identity.matches_current() {
+            return Err("Soie control socket changed during startup".into());
+        }
+        Ok(identity)
+    }
+
+    fn matches_current(&self) -> bool {
+        fs::symlink_metadata(&self.path).is_ok_and(|meta| {
+            meta.file_type().is_socket()
+                && meta.uid() == unsafe { libc::geteuid() }
+                && meta.permissions().mode() & 0o777 == 0o600
+                && meta.dev() == self.dev
+                && meta.ino() == self.ino
+        })
+    }
+
+    fn remove(self) {
+        if self.matches_current() {
+            if let Err(error) = fs::remove_file(&self.path) {
+                if error.kind() != ErrorKind::NotFound {
+                    eprintln!("Soie owned socket cleanup: {error}");
+                }
+            }
+        }
+    }
 }
 
 impl EngineSession {
+    fn new(owned: Option<supervisor::OwnedEngine>) -> Self {
+        Self {
+            owned,
+            soie_socket: None,
+        }
+    }
+
+    fn remove_reaped_socket(&mut self) {
+        if self
+            .owned
+            .as_ref()
+            .is_some_and(|child| child.child_pid().is_none())
+        {
+            if let Some(socket) = self.soie_socket.take() {
+                socket.remove();
+            }
+        }
+    }
+
     /// Existing attached engines are not owned and have no child status.
+    /// An owned failure stays terminal for this chrome instance; after
+    /// identity-checked cleanup, a new invocation can start a fresh engine.
     pub fn poll_terminal(&mut self) -> Option<String> {
-        self.owned
+        let terminal = self
+            .owned
             .as_mut()
-            .and_then(supervisor::OwnedEngine::poll_terminal)
+            .and_then(supervisor::OwnedEngine::poll_terminal);
+        self.remove_reaped_socket();
+        terminal
+    }
+}
+
+impl Drop for EngineSession {
+    fn drop(&mut self) {
+        // Preserve the WPE guard's existing Drop path, which already owns
+        // process-group teardown. Only Soie has socket cleanup here.
+        if self.soie_socket.is_some() {
+            if let Some(child) = self.owned.as_mut() {
+                if let Err(error) = child.stop() {
+                    eprintln!("Soie owned engine cleanup: {error}");
+                }
+            }
+            self.remove_reaped_socket();
+        }
     }
 }
 
@@ -290,6 +376,7 @@ fn wait_for_initial_load(
     socket: &Path,
     session: &mut EngineSession,
     until: Instant,
+    backend: Backend,
 ) -> Result<NativeBrowser, String> {
     let mut ipc_ready = false;
     let deadline_error = |ipc| {
@@ -309,7 +396,15 @@ fn wait_for_initial_load(
                 if !meta.file_type().is_socket() {
                     return Err("Browser engine created an unsafe IPC socket".into());
                 }
-                if let Ok(mut client) = NativeBrowser::at_runtime_dir(runtime) {
+                if let Ok(mut client) = NativeBrowser::at_backend_runtime_dir(runtime, backend) {
+                    if backend == Backend::Soie {
+                        let pid = session
+                            .owned
+                            .as_ref()
+                            .and_then(supervisor::OwnedEngine::child_pid)
+                            .ok_or("Soie startup requires an owned child")?;
+                        client.require_owned_peer(pid);
+                    }
                     let (tx, rx) = mpsc::sync_channel(1);
                     let probe = thread::Builder::new()
                         .name("nura-startup-uri".into())
@@ -331,6 +426,12 @@ fn wait_for_initial_load(
                         }
                     };
                     let _ = probe.join();
+                    if backend == Backend::Soie && matches!(&result, Some((_, Ok(_)))) {
+                        // The probe authenticated the still-owned child PID.
+                        // Confirm the same inode is present before recording
+                        // it for post-reap cleanup.
+                        session.soie_socket = Some(OwnedSocket::record(socket, &meta)?);
+                    }
                     check_starting_child(session)?;
                     if Instant::now() >= until {
                         return Err(deadline_error(ipc_ready).into());
@@ -380,7 +481,7 @@ pub fn connect_or_start(
             let mut client = NativeBrowser::at_runtime_dir(runtime)?;
             client.request("uri", None)?;
             eprintln!("NuraBrowser: existing engine IPC attached (not a startup qualification)");
-            return Ok((client, EngineSession { owned: None }));
+            return Ok((client, EngineSession::new(None)));
         }
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(_) => return Err("Cannot inspect browser control socket".into()),
@@ -429,8 +530,68 @@ pub fn connect_or_start(
     eprintln!("NuraBrowser: startup phase=spawn");
     let child = supervisor::OwnedEngine::spawn(&mut command)
         .map_err(|_| "Could not start qualified native NuraBrowser engine")?;
-    let mut session = EngineSession { owned: Some(child) };
-    let client = wait_for_initial_load(runtime, &socket, &mut session, until)?;
+    let mut session = EngineSession::new(Some(child));
+    let client = wait_for_initial_load(runtime, &socket, &mut session, until, Backend::Wpe)?;
+    Ok((client, session))
+}
+
+// This optional install is independent of the qualified WPE manifest and
+// its helpers. Do not select it automatically, or inherit WPE/loader settings.
+fn connect_or_start_soie(
+    root: &Path,
+    runtime: &Path,
+    display: &str,
+) -> Result<(NativeBrowser, EngineSession), String> {
+    let metadata = fs::symlink_metadata(root).map_err(|_| "Soie backend is not installed")?;
+    if !metadata.is_dir() || metadata.uid() != 0 || metadata.permissions().mode() & 0o022 != 0 {
+        return Err("Untrusted Soie installation directory".into());
+    }
+    let engine = regular_file(root, "nurasoie-core", true)?;
+    if fs::metadata(&engine)
+        .map_err(|_| "Cannot inspect Soie engine")?
+        .uid()
+        != 0
+    {
+        return Err("Untrusted Soie engine owner".into());
+    }
+    let socket = checked_backend_socket_path(runtime, Backend::Soie)?;
+    wayland_socket(runtime, display)?;
+    let identify = |client: &mut NativeBrowser| -> Result<(), String> {
+        let caps = client.request("capabilities", None)?;
+        if caps["backend"] != "soie" || caps["protocol"] != 1 || caps["wayland"] != true {
+            return Err("Unexpected Soie backend protocol".into());
+        }
+        Ok(())
+    };
+    match fs::symlink_metadata(&socket) {
+        Ok(_) => {
+            let mut client = NativeBrowser::at_backend_runtime_dir(runtime, Backend::Soie)?;
+            identify(&mut client)?;
+            client.request("uri", None)?;
+            return Ok((client, EngineSession::new(None)));
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(_) => return Err("Cannot inspect Soie socket".into()),
+    }
+    let mut command = Command::new(engine);
+    command
+        .env_clear()
+        .env("XDG_RUNTIME_DIR", runtime)
+        .env("WAYLAND_DISPLAY", display)
+        .env("PATH", "/usr/bin:/bin")
+        .env("LANG", "C.UTF-8")
+        .stdin(Stdio::null());
+    let child =
+        supervisor::OwnedEngine::spawn(&mut command).map_err(|_| "Could not start Soie backend")?;
+    let mut session = EngineSession::new(Some(child));
+    let mut client = wait_for_initial_load(
+        runtime,
+        &socket,
+        &mut session,
+        Instant::now() + START_DEADLINE,
+        Backend::Soie,
+    )?;
+    identify(&mut client)?;
     Ok((client, session))
 }
 
@@ -440,6 +601,9 @@ pub fn connect_or_start_default() -> Result<(NativeBrowser, EngineSession), Stri
         .ok_or("XDG_RUNTIME_DIR required for native NuraBrowser")?;
     let display = env::var("WAYLAND_DISPLAY")
         .map_err(|_| "WAYLAND_DISPLAY required for native NuraBrowser")?;
+    if Backend::parse(env::var_os("NURABROWSER_BACKEND").as_deref())? == Backend::Soie {
+        return connect_or_start_soie(Path::new(SOIE_BUNDLE), Path::new(&runtime), &display);
+    }
     connect_or_start(
         Path::new(REGULAR_BUNDLE),
         Path::new(&runtime),
@@ -622,6 +786,70 @@ mod tests {
     }
 
     #[test]
+    fn soie_socket_cleanup_refuses_replaced_socket() {
+        let temp = TemporaryTree::new();
+        let runtime = temp.directory("runtime");
+        let socket = checked_backend_socket_path(&runtime, Backend::Soie).unwrap();
+        let original = UnixListener::bind(&socket).unwrap();
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+        let identity =
+            OwnedSocket::record(&socket, &fs::symlink_metadata(&socket).unwrap()).unwrap();
+        fs::remove_file(&socket).unwrap();
+        let replacement = UnixListener::bind(&socket).unwrap();
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+        identity.remove();
+        assert!(socket.exists());
+        drop(original);
+        drop(replacement);
+        let identity =
+            OwnedSocket::record(&socket, &fs::symlink_metadata(&socket).unwrap()).unwrap();
+        identity.remove();
+        assert!(!socket.exists());
+    }
+
+    /// Deliberately opt-in: the container must supply the actual installed
+    /// Soie binary and a disposable compositor, never the active desktop.
+    #[test]
+    #[ignore = "requires a real Soie installation and isolated Wayland compositor"]
+    fn soie_real_owned_relaunch() {
+        assert_eq!(env::var("NURASOIE_ISOLATED_TEST").as_deref(), Ok("1"));
+        let runtime = PathBuf::from(env::var_os("XDG_RUNTIME_DIR").unwrap());
+        let display = env::var("WAYLAND_DISPLAY").unwrap();
+        let path = checked_backend_socket_path(&runtime, Backend::Soie).unwrap();
+        assert!(!path.exists());
+        let (mut rpc, mut session) =
+            connect_or_start_soie(Path::new(SOIE_BUNDLE), &runtime, &display).unwrap();
+        assert_eq!(rpc.request("capabilities", None).unwrap()["wayland"], true);
+        assert_eq!(rpc.request("uri", None).unwrap()["uri"], "about:blank");
+        let pid = session.owned.as_ref().unwrap().child_pid().unwrap();
+        assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) }, 0);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Some(message) = session.poll_terminal() {
+                assert!(message.contains("signal 9"), "{message}");
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(POLL);
+        }
+        assert!(!path.exists(), "authenticated owned socket survived reap");
+        drop(session);
+        let (mut rpc, session) =
+            connect_or_start_soie(Path::new(SOIE_BUNDLE), &runtime, &display).unwrap();
+        assert_eq!(rpc.request("uri", None).unwrap()["uri"], "about:blank");
+        assert_eq!(
+            rpc.request("tabs", None).unwrap()["tabs"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        drop(rpc);
+        drop(session);
+        assert!(!path.exists());
+    }
+
+    #[test]
     fn startup_waits_for_initial_load_not_first_uri_reply() {
         let temp = TemporaryTree::new();
         let runtime = temp.directory("runtime");
@@ -630,12 +858,13 @@ mod tests {
             reply_status(&listener, "pending");
             reply_status(&listener, "finished");
         });
-        let mut session = EngineSession { owned: None };
+        let mut session = EngineSession::new(None);
         assert!(wait_for_initial_load(
             &runtime,
             &socket,
             &mut session,
-            Instant::now() + Duration::from_secs(2)
+            Instant::now() + Duration::from_secs(2),
+            Backend::Wpe,
         )
         .is_ok());
         worker.join().unwrap();
@@ -651,12 +880,13 @@ mod tests {
             reply_status(&listener, "pending");
             reply_status(&listener, "failed");
         });
-        let mut session = EngineSession { owned: None };
+        let mut session = EngineSession::new(None);
         let result = wait_for_initial_load(
             &runtime,
             &socket,
             &mut session,
             Instant::now() + Duration::from_secs(2),
+            Backend::Wpe,
         );
         assert_eq!(
             result.err().unwrap(),
@@ -677,13 +907,14 @@ mod tests {
             let _ = conn.read(&mut request).unwrap();
             thread::sleep(Duration::from_millis(700));
         });
-        let mut session = EngineSession { owned: None };
+        let mut session = EngineSession::new(None);
         let started = Instant::now();
         let result = wait_for_initial_load(
             &runtime,
             &socket,
             &mut session,
             started + Duration::from_millis(220),
+            Backend::Wpe,
         );
         assert_eq!(
             result.err().unwrap(),
@@ -700,12 +931,13 @@ mod tests {
         let socket = checked_socket_path(&runtime).unwrap();
         let child =
             supervisor::OwnedEngine::spawn(Command::new("/bin/sh").args(["-c", "exit 7"])).unwrap();
-        let mut session = EngineSession { owned: Some(child) };
+        let mut session = EngineSession::new(Some(child));
         let result = wait_for_initial_load(
             &runtime,
             &socket,
             &mut session,
             Instant::now() + Duration::from_secs(2),
+            Backend::Wpe,
         );
         assert!(result.err().unwrap().contains("exit code 7"));
     }
@@ -727,12 +959,13 @@ mod tests {
             .stdin(Stdio::from(OwnedFd::from(input)));
         let child = supervisor::OwnedEngine::spawn(&mut command).unwrap();
         drop(command);
-        let mut session = EngineSession { owned: Some(child) };
+        let mut session = EngineSession::new(Some(child));
         let _client = wait_for_initial_load(
             &runtime,
             &socket,
             &mut session,
             Instant::now() + Duration::from_secs(2),
+            Backend::Wpe,
         )
         .unwrap();
         worker.join().unwrap();
@@ -751,7 +984,7 @@ mod tests {
         };
         assert_eq!(terminal, "NuraBrowser engine exited (exit code 7)");
         assert_eq!(session.poll_terminal().as_deref(), Some(terminal.as_str()));
-        assert_eq!(EngineSession { owned: None }.poll_terminal(), None);
+        assert_eq!(EngineSession::new(None).poll_terminal(), None);
     }
 
     #[test]
