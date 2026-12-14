@@ -4,18 +4,18 @@
 //! involved. Packaging/CI is responsible for qualifying the real ARM ELF and
 //! dlopen closure; this code only owns process lifetime and IPC readiness.
 
+#[path = "supervisor.rs"]
+mod supervisor;
+
 use super::{transport::checked_socket_path, BrowserRpc, NativeBrowser};
 use serde_json::Value;
 use std::{
     collections::BTreeSet,
     env, fs,
     io::ErrorKind,
-    os::{
-        unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
-        unix::process::ExitStatusExt,
-    },
+    os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
     path::{Component, Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     sync::mpsc,
     thread,
     time::{Duration, Instant},
@@ -28,25 +28,15 @@ const POLL: Duration = Duration::from_millis(50);
 /// The process is killed only when we created it. Existing same-UID engines
 /// are never adopted, killed, restarted or unlinked by this launcher.
 pub struct EngineSession {
-    owned: Option<Child>,
+    owned: Option<supervisor::OwnedEngine>,
 }
 
-impl Drop for EngineSession {
-    fn drop(&mut self) {
-        if let Some(mut child) = self.owned.take() {
-            if child.try_wait().ok().flatten().is_none() {
-                // A held (unreaped) Child PID cannot be recycled before wait.
-                unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
-                for _ in 0..20 {
-                    if child.try_wait().ok().flatten().is_some() {
-                        return;
-                    }
-                    thread::sleep(POLL);
-                }
-                let _ = child.kill();
-            }
-            let _ = child.wait();
-        }
+impl EngineSession {
+    /// Existing attached engines are not owned and have no child status.
+    pub fn poll_terminal(&mut self) -> Option<String> {
+        self.owned
+            .as_mut()
+            .and_then(supervisor::OwnedEngine::poll_terminal)
     }
 }
 
@@ -286,19 +276,8 @@ fn initial_load_status(reply: &Value) -> Result<bool, String> {
 }
 
 fn check_starting_child(session: &mut EngineSession) -> Result<(), String> {
-    if let Some(child) = session.owned.as_mut() {
-        if let Some(exit) = child
-            .try_wait()
-            .map_err(|_| "Cannot inspect browser engine process")?
-        {
-            return Err(format!(
-                "NuraBrowser engine exited before initial page readiness ({})",
-                exit.signal().map_or_else(
-                    || format!("exit code {:?}", exit.code()),
-                    |signal| format!("signal {signal}"),
-                )
-            ));
-        }
+    if let Some(message) = session.poll_terminal() {
+        return Err(format!("{message} before initial page readiness"));
     }
     Ok(())
 }
@@ -448,8 +427,7 @@ pub fn connect_or_start(
         return Err("NuraBrowser startup deadline exceeded before spawn".into());
     }
     eprintln!("NuraBrowser: startup phase=spawn");
-    let child = command
-        .spawn()
+    let child = supervisor::OwnedEngine::spawn(&mut command)
         .map_err(|_| "Could not start qualified native NuraBrowser engine")?;
     let mut session = EngineSession { owned: Some(child) };
     let client = wait_for_initial_load(runtime, &socket, &mut session, until)?;
@@ -720,10 +698,8 @@ mod tests {
         let temp = TemporaryTree::new();
         let runtime = temp.directory("runtime");
         let socket = checked_socket_path(&runtime).unwrap();
-        let child = Command::new("/bin/sh")
-            .args(["-c", "exit 7"])
-            .spawn()
-            .unwrap();
+        let child =
+            supervisor::OwnedEngine::spawn(Command::new("/bin/sh").args(["-c", "exit 7"])).unwrap();
         let mut session = EngineSession { owned: Some(child) };
         let result = wait_for_initial_load(
             &runtime,
@@ -731,7 +707,51 @@ mod tests {
             &mut session,
             Instant::now() + Duration::from_secs(2),
         );
-        assert!(result.err().unwrap().contains("exit code Some(7)"));
+        assert!(result.err().unwrap().contains("exit code 7"));
+    }
+
+    #[test]
+    fn owned_session_reports_exit_after_initial_ipc_readiness() {
+        use std::{os::fd::OwnedFd, os::unix::net::UnixStream};
+        let temp = TemporaryTree::new();
+        let runtime = temp.directory("runtime");
+        let (socket, listener) = readiness_listener(&runtime);
+        let worker = thread::spawn(move || {
+            reply_status(&listener, "pending");
+            reply_status(&listener, "finished");
+        });
+        let (mut trigger, input) = UnixStream::pair().unwrap();
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", "read line; exit 7"])
+            .stdin(Stdio::from(OwnedFd::from(input)));
+        let child = supervisor::OwnedEngine::spawn(&mut command).unwrap();
+        drop(command);
+        let mut session = EngineSession { owned: Some(child) };
+        let _client = wait_for_initial_load(
+            &runtime,
+            &socket,
+            &mut session,
+            Instant::now() + Duration::from_secs(2),
+        )
+        .unwrap();
+        worker.join().unwrap();
+        assert_eq!(session.poll_terminal(), None);
+        trigger.write_all(b"exit\n").unwrap();
+        let until = Instant::now() + Duration::from_secs(3);
+        let terminal = loop {
+            if let Some(message) = session.poll_terminal() {
+                break message;
+            }
+            assert!(
+                Instant::now() < until,
+                "terminal child status not surfaced by activation adapter"
+            );
+            thread::sleep(POLL);
+        };
+        assert_eq!(terminal, "NuraBrowser engine exited (exit code 7)");
+        assert_eq!(session.poll_terminal().as_deref(), Some(terminal.as_str()));
+        assert_eq!(EngineSession { owned: None }.poll_terminal(), None);
     }
 
     #[test]
