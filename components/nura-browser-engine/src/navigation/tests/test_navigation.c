@@ -9,6 +9,15 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+/* The helpers are test-only; the real WPE headers deliberately omit them. */
+#ifndef NAV_TEST_WPE_WEBKIT_H
+WebKitWebView *fake_webkit_view_new(void);
+void fake_webkit_set_title(WebKitWebView *view, const gchar *title);
+void fake_webkit_finish_load(WebKitWebView *view);
+void fake_webkit_fail_load(WebKitWebView *view);
+guint fake_webkit_reload_count(WebKitWebView *view);
+#endif
+
 static void
 test_urls(void)
 {
