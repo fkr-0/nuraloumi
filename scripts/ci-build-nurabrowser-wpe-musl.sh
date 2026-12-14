@@ -221,5 +221,5 @@ done
 apk info -vv > /out/ALPINE-PACKAGES.txt
 (cd /out/stage && find . -type f -exec sha256sum '{}' + | sort > /out/STAGED-SHA256SUMS.txt)
 tar -C /out -cf /out/nurabrowser-wpe-musl-candidate.tar stage CANDIDATE-ONLY.txt ALPINE-PACKAGES.txt STAGED-SHA256SUMS.txt GSTREAMER-VERSION.txt GSTREAMER-FACTORIES.txt SOURCE-PROFILE.txt
-sha256sum /out/nurabrowser-wpe-musl-candidate.tar > /out/SHA256SUMS.txt
+(cd /out && sha256sum nurabrowser-wpe-musl-candidate.tar > SHA256SUMS.txt)
 echo 'WPE_ARMV7_MUSL_CANDIDATE=BUILT qualification=UNQUALIFIED'
