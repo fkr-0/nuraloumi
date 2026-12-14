@@ -709,10 +709,11 @@ fn main() -> ExitCode {
         let rpc = Connection::Fixture(FixtureRpc::from_ui(&ui));
         run(ui, MonitoredRpc::new(rpc, || None), config, args.headless)
     } else {
-        nuraloumi_shell::browser::connect_or_start_default().and_then(|(client, _engine)| {
-            // W1 owns activation.rs; integration replaces this callback with
-            // || engine.poll_terminal() once its owned-child adapter lands.
-            let mut rpc = MonitoredRpc::new(Connection::Native(client), || None);
+        nuraloumi_shell::browser::connect_or_start_default().and_then(|(client, mut engine)| {
+            // Keep the session alive until chrome teardown. Existing engines
+            // have no owned child and their adapter returns None.
+            let mut rpc =
+                MonitoredRpc::new(Connection::Native(client), move || engine.poll_terminal());
             let mut ui = BrowserUi::default();
             ui.refresh(&mut rpc)?;
             run(ui, rpc, config, args.headless)
