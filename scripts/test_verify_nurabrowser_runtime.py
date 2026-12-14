@@ -96,10 +96,18 @@ class BrowserRuntimeContract(unittest.TestCase):
         self.save()
 
     def save(self):
+        # Unit-test-only receipt; never accepted by the CLI/release verifier.
+        self.document["qualification_receipt"] = {
+            "schema": gate.RECEIPT_SCHEMA, "kind": "fixture",
+            **{k: self.document[k] for k in ("source_sha", "producer_revision",
+                                            "target", "abi", "qualification", "files")},
+            "sandbox_startup": {"sandbox_enabled": True, "webprocess_started": True,
+                                "log_sha256": hashlib.sha256(b"offline fixture").hexdigest()},
+        }
         (self.root / "runtime.json").write_text(json.dumps(self.document))
 
     def verify(self):
-        return gate.verify(self.root, SHA, TARGET, REV, inspector=lambda path, abi: None)
+        return gate.verify(self.root, SHA, TARGET, REV, inspector=lambda path, abi: None, allow_fixture=True)
 
     def test_all_official_ci_lanes_run_runtime_contract_tests(self):
         repository = Path(__file__).resolve().parents[1]
@@ -127,7 +135,8 @@ class BrowserRuntimeContract(unittest.TestCase):
     def test_non_elf_resources_are_hashed_without_elf_inspection(self):
         inspected = []
         gate.verify(self.root, SHA, TARGET, REV,
-                    inspector=lambda path, abi: inspected.append(path.relative_to(self.root).as_posix()))
+                    inspector=lambda path, abi: inspected.append(path.relative_to(self.root).as_posix()),
+                    allow_fixture=True)
         self.assertIn("lib/modules/render.so", inspected)
         self.assertNotIn("share/webkit/icudtl.dat", inspected)
 
@@ -194,6 +203,13 @@ class BrowserRuntimeContract(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "share the compiled libexec"):
             self.verify()
 
+    def test_static_dt_needed_closure_rejects_missing_library(self):
+        with self.assertRaisesRegex(ValueError, "missing private DT_NEEDED closure.*libabsent"):
+            gate.verify(self.root, SHA, TARGET, REV,
+                        inspector=lambda path, abi: {"libabsent.so"}, allow_fixture=True)
+        gate.verify(self.root, SHA, TARGET, REV,
+                    inspector=lambda path, abi: {"libWPEWebKit.so"}, allow_fixture=True)
+
     def test_digest_tamper_rejects(self):
         (self.root / "lib/libWPEWebKit.so").write_bytes(b"tampered")
         with self.assertRaisesRegex(ValueError, "SHA256 mismatch"):
@@ -212,7 +228,7 @@ class BrowserRuntimeContract(unittest.TestCase):
     def test_wrong_abi_rejects(self):
         self.document["abi"] = "glibc"
         self.save()
-        with self.assertRaisesRegex(ValueError, "wrong browser source"):
+        with self.assertRaisesRegex(ValueError, "wrong browser target ABI"):
             self.verify()
 
     def test_unqualified_and_partial_reject(self):
@@ -226,6 +242,28 @@ class BrowserRuntimeContract(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.verify()
 
+    def test_release_path_rejects_fixture_even_with_stub_elf_inspector(self):
+        with self.assertRaisesRegex(ValueError, "fixture or unobserved"):
+            gate.verify(self.root, SHA, TARGET, REV, inspector=lambda path, abi: None)
+
+    def test_missing_receipt_rejects_old_pass_manifest(self):
+        del self.document["qualification_receipt"]
+        (self.root / "runtime.json").write_text(json.dumps(self.document))
+        with self.assertRaisesRegex(ValueError, "missing sandbox qualification receipt"):
+            self.verify()
+
+    def test_receipt_inventory_tamper(self):
+        self.document["qualification_receipt"]["files"] = []
+        (self.root / "runtime.json").write_text(json.dumps(self.document))
+        with self.assertRaisesRegex(ValueError, "receipt inventory mismatch"):
+            self.verify()
+
+    def test_renamed_unqualified_artifact_rejected(self):
+        (self.root / "runtime.json").unlink()
+        (self.root / "CANDIDATE-ONLY.txt").write_text("runtime_qualification=UNQUALIFIED")
+        with self.assertRaisesRegex(ValueError, "missing runtime.json"):
+            self.verify()
+
     def test_symlink_and_traversal_reject(self):
         self.document["files"][0]["path"] = "../escape"
         self.save()
@@ -236,7 +274,7 @@ class BrowserRuntimeContract(unittest.TestCase):
         def reject_forbidden(path, abi):
             raise ValueError("forbidden ARM instruction")
         with self.assertRaisesRegex(ValueError, "forbidden ARM instruction"):
-            gate.verify(self.root, SHA, TARGET, REV, inspector=reject_forbidden)
+            gate.verify(self.root, SHA, TARGET, REV, inspector=reject_forbidden, allow_fixture=True)
 
 
 if __name__ == "__main__":

@@ -3,6 +3,14 @@ name: NuraBrowser WPE ARMv7 musl candidate
 on:
   workflow_dispatch:
     inputs:
+      qualification_run_id:
+        description: 'Exact successful independently authorized same-source qualification run (optional)'
+        required: false
+        type: string
+      qualification_receipt_sha256:
+        description: 'Trusted SHA256 of the observed qualification receipt from that run'
+        required: false
+        type: string
       probe_only:
         description: 'Run a short native AArch32-on-Arm64 capability probe; skip the long WPE build'
         required: false
@@ -52,6 +60,11 @@ on:
       - components/nura-browser-engine/**
       - scripts/verify_nurabrowser_runtime.py
       - scripts/test_verify_nurabrowser_runtime.py
+      - scripts/assemble_nurabrowser_runtime.py
+      - scripts/test_assemble_nurabrowser_runtime.py
+      - scripts/nurabrowser_runtime_archive.py
+      - scripts/admit_nurabrowser_qualification.py
+      - scripts/ci-admit-nurabrowser-qualification.sh
       - scripts/test_wpe_musl_producer_ci.py
       - scripts/ci-probe-armv7-native-compat.sh
       - scripts/test_wpe_arm_runner_ci.py
@@ -127,7 +140,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 -m unittest scripts/test_verify_nurabrowser_runtime.py -v
+          python3 -c 'import yaml' || { sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends python3-yaml; }
+          python3 -m unittest scripts/test_verify_nurabrowser_runtime.py scripts/test_assemble_nurabrowser_runtime.py -v
           python3 -m unittest scripts/test_wpe_musl_producer_ci.py -v
           sh scripts/ci-fetch-nurabrowser-wpe-source.sh target/wpe-source
       - name: Reject incomplete resume selection
@@ -280,3 +294,55 @@ jobs:
             target/wpe-producer-candidate/SOURCE-PROFILE.txt
           if-no-files-found: error
           retention-days: 7
+
+      # Candidate upload above is retained even if a selected receipt fails.
+      # The repository owner must explicitly authorize an independent issuer
+      # through NURABROWSER_QUALIFICATION_WORKFLOW. No issuer is inferred.
+      - name: Admit exact independent qualification receipt run
+        id: qualification
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QUALIFICATION_RUN_ID: ${{ inputs.qualification_run_id }}
+          QUALIFICATION_RECEIPT_SHA256: ${{ inputs.qualification_receipt_sha256 }}
+          QUALIFICATION_WORKFLOW: ${{ vars.NURABROWSER_QUALIFICATION_WORKFLOW }}
+        run: bash scripts/ci-admit-nurabrowser-qualification.sh
+
+      - name: Download admitted qualification receipt and runtime payload
+        if: ${{ github.event_name == 'workflow_dispatch' && steps.qualification.outputs.ready == '1' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: nurabrowser-qualification-musl-${{ github.sha }}
+          run-id: ${{ inputs.qualification_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/browser-qualification-input
+
+      - name: Assemble and verify receipt-bound runtime
+        id: assemble
+        if: ${{ github.event_name == 'workflow_dispatch' && steps.qualification.outputs.ready == '1' }}
+        shell: bash
+        env:
+          RECEIPT_SHA: ${{ inputs.qualification_receipt_sha256 }}
+        run: |
+          set -euo pipefail
+          command -v llvm-objdump >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends llvm; }
+          input="$RUNNER_TEMP/browser-qualification-input"
+          python3 scripts/assemble_nurabrowser_runtime.py \
+            --tree-archive "$input/runtime.tar" --receipt "$input/receipt.json" \
+            --sandbox-log "$input/sandbox-startup.log" --receipt-sha256 "$RECEIPT_SHA" \
+            --engine "$PWD/target/wpe-producer-candidate/stage/usr/libexec/nuraloumi/browser/nurabrowser-core" --out "$RUNNER_TEMP/browser-qualified" \
+            --source-sha "$GITHUB_SHA" --target "armv7-unknown-linux-musleabihf"
+          python3 scripts/nurabrowser_runtime_archive.py pack \
+            --tree "$RUNNER_TEMP/browser-qualified" --out "$RUNNER_TEMP/browser-qualified-artifact"
+          printf 'ready=1\n' >> "$GITHUB_OUTPUT"
+
+      - name: Upload receipt-bound qualified runtime
+        if: ${{ github.event_name == 'workflow_dispatch' && steps.assemble.outputs.ready == '1' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: nurabrowser-wpe-musl-qualified-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/browser-qualified-artifact/runtime.json
+            ${{ runner.temp }}/browser-qualified-artifact/runtime.tar
+          if-no-files-found: error
+          retention-days: 14

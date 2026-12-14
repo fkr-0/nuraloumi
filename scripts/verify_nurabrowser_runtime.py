@@ -94,9 +94,58 @@ def inspect_elf(path, abi):
     disassembly = subprocess.run(["llvm-objdump", "-d", str(path)], check=True,
                                  capture_output=True, text=True, timeout=60).stdout
     verify_decoded_isa(disassembly)
+    return set(re.findall(r"Shared library: \\[([^\\]]+)\\]", dynamic))
 
 
-def verify(root, source_sha, target, producer_revision, inspector=inspect_elf):
+def verify_needed_closure(dependencies, entries):
+    """Check every decoded DT_NEEDED name against the private file inventory.
+
+    This is a conservative static name-resolution check, not a substitute for
+    the independently observed loader/dlopen and WebProcess startup receipts.
+    """
+    libraries = {PurePosixPath(entry["path"]).name for entry in entries
+                 if entry["role"] in {"library", "module", "loader"}}
+    for path, needed in dependencies.items():
+        missing = sorted(needed - libraries)
+        require(not missing, f"missing private DT_NEEDED closure for {path}: {', '.join(missing)}")
+
+
+QUALIFICATIONS = {"sandbox", "instruction_closure", "dlopen_closure", "webprocess", "review"}
+RECEIPT_SCHEMA = "nuraloumi-browser-qualification-receipt-v1"
+
+
+def verify_receipt(receipt, manifest, *, allow_fixture=False):
+    """Check receipt binding, not the authenticity of its issuer.
+
+    The producer must obtain its receipt from independently trusted custody
+    and pin its digest; the package workflow pins the resulting manifest.
+    The receipt format does not turn a self-reported PASS into an observation.
+    """
+    require(isinstance(receipt, dict), "missing sandbox qualification receipt")
+    require(set(receipt) == {"schema", "kind", "source_sha", "producer_revision",
+                            "target", "abi", "qualification", "files",
+                            "sandbox_startup"}, "invalid qualification receipt fields")
+    require(receipt["schema"] == RECEIPT_SCHEMA, "invalid qualification receipt schema")
+    require(receipt["kind"] == "observed" or
+            (allow_fixture and receipt["kind"] == "fixture"),
+            "fixture or unobserved qualification receipt forbidden")
+    require(receipt["source_sha"] == manifest["source_sha"] and
+            receipt["producer_revision"] == manifest["producer_revision"],
+            "qualification receipt source mismatch")
+    require(receipt["target"] == manifest["target"] and receipt["abi"] == manifest["abi"],
+            "qualification receipt target ABI mismatch")
+    require(receipt["qualification"] == manifest["qualification"],
+            "qualification receipt results mismatch")
+    require(receipt["files"] == manifest["files"], "qualification receipt inventory mismatch")
+    startup = receipt["sandbox_startup"]
+    require(isinstance(startup, dict) and
+            set(startup) == {"sandbox_enabled", "webprocess_started", "log_sha256"} and
+            startup["sandbox_enabled"] is True and startup["webprocess_started"] is True and
+            isinstance(startup["log_sha256"], str) and DIGEST.fullmatch(startup["log_sha256"]),
+            "missing sandbox-enabled startup receipt evidence")
+
+
+def verify(root, source_sha, target, producer_revision, inspector=inspect_elf, *, allow_fixture=False):
     root = Path(root)
     require(target in TARGETS and isinstance(source_sha, str) and SHA.fullmatch(source_sha) and
             isinstance(producer_revision, str) and SHA.fullmatch(producer_revision),
@@ -105,21 +154,25 @@ def verify(root, source_sha, target, producer_revision, inspector=inspect_elf):
     document = root / "runtime.json"
     require(document.is_file() and not document.is_symlink(), "missing runtime.json")
     manifest = json.loads(document.read_text())
-    require(set(manifest) == {"schema", "source_sha", "producer_revision", "target", "abi", "qualification", "files"},
+    require(isinstance(manifest, dict), "invalid runtime document")
+    require("qualification_receipt" in manifest, "missing sandbox qualification receipt")
+    require(set(manifest) == {"schema", "source_sha", "producer_revision", "target", "abi", "qualification", "files", "qualification_receipt"},
             "runtime schema fields incomplete or unexpected")
-    require(manifest["schema"] == "nuraloumi-browser-runtime-v1" and
-            manifest["source_sha"] == source_sha and
-            manifest["producer_revision"] == producer_revision and
-            manifest["target"] == target and manifest["abi"] == TARGETS[target],
-            "wrong browser source, producer, target or ABI")
+    require(manifest["schema"] == "nuraloumi-browser-runtime-v1", "wrong runtime schema")
+    require(manifest["source_sha"] == source_sha and
+            manifest["producer_revision"] == producer_revision,
+            "wrong browser source or producer revision")
+    require(manifest["target"] == target and manifest["abi"] == TARGETS[target],
+            "wrong browser target ABI")
     qualification = manifest["qualification"]
     require(isinstance(qualification, dict) and
-            set(qualification) == {"sandbox", "instruction_closure", "dlopen_closure", "webprocess", "review"} and
+            set(qualification) == QUALIFICATIONS and
             all(value == "PASS" for value in qualification.values()),
             "browser runtime qualifications missing or not PASS")
     entries = manifest["files"]
     require(isinstance(entries, list) and entries, "empty browser runtime")
     seen, roles, processes = set(), set(), {}
+    elf_files = []
     for entry in entries:
         require(isinstance(entry, dict) and set(entry) == {"path", "sha256", "role"},
                 "invalid browser file entry")
@@ -141,8 +194,9 @@ def verify(root, source_sha, target, producer_revision, inspector=inspect_elf):
         require(file.is_file() and not file.is_symlink() and
                 all(not parent.is_symlink() for parent in file.parents if parent != root),
                 f"missing regular browser file: {name}")
-        require(hashlib.sha256(file.read_bytes()).hexdigest() == digest,
-                f"browser SHA256 mismatch: {name}")
+        with file.open("rb") as stream:
+            actual_digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        require(actual_digest == digest, f"browser SHA256 mismatch: {name}")
         if role in EXECUTABLE_ROLES:
             require(bool(file.stat().st_mode & 0o111),
                     f"browser process or loader is not executable: {name}")
@@ -150,7 +204,7 @@ def verify(root, source_sha, target, producer_revision, inspector=inspect_elf):
             require(not (file.stat().st_mode & 0o111),
                     f"browser resource must not be executable: {name}")
         if role in ELF_ROLES:
-            inspector(file, TARGETS[target])
+            elf_files.append(file)
     require(REQUIRED <= roles and {"library", "module"} <= roles,
             "missing engine, WPE processes, sandbox helper, loader, library or dlopen module")
     require(any(e["role"] == "engine" and e["path"] == "nurabrowser-core" for e in entries),
@@ -162,6 +216,17 @@ def verify(root, source_sha, target, producer_revision, inspector=inspect_elf):
             "symlink in browser runtime tree")
     actual = {str(p.relative_to(root)) for p in all_paths if p.is_file()}
     require(actual == seen | {"runtime.json"}, "unlisted, missing or partial browser runtime")
+    verify_receipt(manifest["qualification_receipt"], manifest, allow_fixture=allow_fixture)
+    # Reject corrupt inventories and explicitly labelled fixtures before invoking
+    # the potentially expensive disassembler on any runtime payload.
+    dependencies = {}
+    for file in elf_files:
+        needed = inspector(file, TARGETS[target])
+        if needed is None and allow_fixture:
+            continue  # Unit-test-only synthetic inspector.
+        require(isinstance(needed, set), "ELF inspector did not return DT_NEEDED inventory")
+        dependencies[file.relative_to(root).as_posix()] = needed
+    verify_needed_closure(dependencies, entries)
     return manifest
 
 

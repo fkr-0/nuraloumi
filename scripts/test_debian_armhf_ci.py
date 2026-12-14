@@ -105,7 +105,9 @@ class DebianArmhfCiTests(unittest.TestCase):
         self.assertIn('nurabrowser-engine-armhf.tar', producer)
         self.assertIn('web_process_sandbox=unqualified', builder)
         self.assertIn('dependency_instruction_closure=unqualified', builder)
-        self.assertNotIn('nurabrowser-armhf-qualified-', producer)
+        unqualified = producer.split("      - name: Upload private browser engine (not release qualified)", 1)[1].split("      - name: Admit exact independent qualification receipt run", 1)[0]
+        self.assertNotIn('nurabrowser-armhf-qualified-', unqualified)
+        self.assertIn("steps.assemble.outputs.ready == '1'", producer)
 
     def test_packaging_all_declared_runtime_surfaces(self):
         for part in (
