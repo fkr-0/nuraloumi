@@ -537,6 +537,39 @@ pub fn connect_or_start(
 
 // This optional install is independent of the qualified WPE manifest and
 // its helpers. Do not select it automatically, or inherit WPE/loader settings.
+// Explicit same-user development mode. Never used for the installed backend.
+fn validate_private_soie_dir(root: &Path) -> Result<(), String> {
+    let uid = unsafe { libc::geteuid() };
+    if uid == 0 || !root.is_absolute() || root == Path::new("/") {
+        return Err("Private Soie requires an absolute non-root user directory".into());
+    }
+    if fs::canonicalize(root).ok().as_deref() != Some(root) {
+        return Err("Private Soie directory must be canonical".into());
+    }
+    for path in root.ancestors() {
+        let m = fs::symlink_metadata(path).map_err(|_| "Cannot inspect private Soie path")?;
+        let mode = m.permissions().mode();
+        if !m.is_dir()
+            || (m.uid() != uid && m.uid() != 0)
+            || (mode & 0o022 != 0 && !(m.uid() == 0 && mode & 0o1000 != 0 && path != root))
+            || (path == root && (m.uid() != uid || mode & 0o777 != 0o700))
+        {
+            return Err("Untrusted private Soie directory".into());
+        }
+    }
+    Ok(())
+}
+
+fn private_soie_engine(root: &Path) -> Result<PathBuf, String> {
+    validate_private_soie_dir(root)?;
+    let engine = regular_file(root, "nurasoie-core", true)?;
+    let m = fs::symlink_metadata(&engine).map_err(|_| "Cannot inspect private Soie engine")?;
+    if m.uid() != unsafe { libc::geteuid() } || m.permissions().mode() & 0o6000 != 0 {
+        return Err("Untrusted private Soie engine".into());
+    }
+    Ok(engine)
+}
+
 fn connect_or_start_soie(
     root: &Path,
     runtime: &Path,
@@ -554,6 +587,21 @@ fn connect_or_start_soie(
     {
         return Err("Untrusted Soie engine owner".into());
     }
+    start_soie_engine(&engine, runtime, display, false)
+}
+
+fn start_soie_engine(
+    engine: &Path,
+    runtime: &Path,
+    display: &str,
+    private: bool,
+) -> Result<(NativeBrowser, EngineSession), String> {
+    if private {
+        validate_private_soie_dir(runtime)?;
+        if !Path::new(display).is_absolute() {
+            return Err("Private Soie needs an absolute Wayland socket path".into());
+        }
+    }
     let socket = checked_backend_socket_path(runtime, Backend::Soie)?;
     wayland_socket(runtime, display)?;
     let identify = |client: &mut NativeBrowser| -> Result<(), String> {
@@ -564,6 +612,7 @@ fn connect_or_start_soie(
         Ok(())
     };
     match fs::symlink_metadata(&socket) {
+        Ok(_) if private => return Err("Private Soie runtime is already occupied".into()),
         Ok(_) => {
             let mut client = NativeBrowser::at_backend_runtime_dir(runtime, Backend::Soie)?;
             identify(&mut client)?;
@@ -602,6 +651,10 @@ pub fn connect_or_start_default() -> Result<(NativeBrowser, EngineSession), Stri
     let display = env::var("WAYLAND_DISPLAY")
         .map_err(|_| "WAYLAND_DISPLAY required for native NuraBrowser")?;
     if Backend::parse(env::var_os("NURABROWSER_BACKEND").as_deref())? == Backend::Soie {
+        if let Some(root) = env::var_os("NURABROWSER_SOIE_PRIVATE_ROOT") {
+            let engine = private_soie_engine(Path::new(&root))?;
+            return start_soie_engine(&engine, Path::new(&runtime), &display, true);
+        }
         return connect_or_start_soie(Path::new(SOIE_BUNDLE), Path::new(&runtime), &display);
     }
     connect_or_start(
@@ -783,6 +836,32 @@ mod tests {
             serde_json::json!({"ok": true, "result": {"uri": "about:blank", "initial_load": status}})
         )
         .unwrap();
+    }
+
+    #[test]
+    fn private_soie_engine_rejects_unsafe_paths() {
+        let temp = TemporaryTree::new();
+        let root = temp.directory("private");
+        let engine = root.join("nurasoie-core");
+        fs::write(&engine, b"fixture").unwrap();
+        fs::set_permissions(&engine, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(private_soie_engine(Path::new("relative")).is_err());
+        if unsafe { libc::geteuid() } == 0 {
+            assert!(private_soie_engine(&root).is_err());
+            return;
+        }
+        assert_eq!(private_soie_engine(&root).unwrap(), engine);
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o770)).unwrap();
+        assert!(private_soie_engine(&root).is_err());
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(&engine, fs::Permissions::from_mode(0o720)).unwrap();
+        assert!(private_soie_engine(&root).is_err());
+        fs::remove_file(&engine).unwrap();
+        std::os::unix::fs::symlink("/bin/sh", &engine).unwrap();
+        assert!(private_soie_engine(&root).is_err());
+        let alias = temp.0.join("alias");
+        std::os::unix::fs::symlink(&root, &alias).unwrap();
+        assert!(private_soie_engine(&alias).is_err());
     }
 
     #[test]
