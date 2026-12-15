@@ -61,6 +61,16 @@ owned child and cleaning its matching socket, a fresh invocation may relaunch.
 An attached engine is never adopted/killed; a collision or unauthenticated
 stale socket fails closed. No implicit restart loop or socket sweeping.
 
+## Private qualification
+
+Only for an unprivileged user explicitly selecting Soie:
+`NURABROWSER_SOIE_PRIVATE_ROOT` selects a canonical, user-owned 0700
+directory containing the user-owned executable `nurasoie-core`. Supply a
+separate empty user-owned 0700 XDG runtime directory and an absolute Wayland
+socket path. The private launcher rejects root, unsafe paths and existing
+Soie sockets rather than attaching. Installed Soie and default WPE paths
+remain unchanged. This mode does not provide a security sandbox.
+
 ## Tests
 
 Inside isolated Docker, `python3 test_rpc.py /work/out/nurasoie-core` uses real
