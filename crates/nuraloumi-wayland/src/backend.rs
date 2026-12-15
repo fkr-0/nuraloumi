@@ -156,6 +156,8 @@ impl Default for KeyboardState {
 }
 
 impl KeyboardState {
+    // XKB constants use the external protocol names, including mixed case.
+    #[allow(non_upper_case_globals)]
     fn translate(&self, code: u32) -> Option<(crate::Key, Modifiers)> {
         let state = self.state.as_ref()?;
         let keycode = xkb::Keycode::new(code.checked_add(8)?);
@@ -165,12 +167,33 @@ impl KeyboardState {
             shift: state.mod_name_is_active(xkb::MOD_NAME_SHIFT, xkb::STATE_MODS_EFFECTIVE),
             super_key: state.mod_name_is_active(xkb::MOD_NAME_LOGO, xkb::STATE_MODS_EFFECTIVE),
         };
-        // Keep navigation and multimedia key identity, but never use the US
-        // scancode text table when a compositor keymap is available.
-        let raw = semantic_key(code, false);
-        let key = match raw {
-            crate::Key::Text(_) | crate::Key::Raw(_) | crate::Key::Space => {
-                let sym = state.key_get_one_sym(keycode);
+        // A compositor keymap is authoritative, even for special keys. Virtual
+        // keyboards can assign printable symbols to arbitrary evdev numbers
+        // (e.g. wtype sends t at code 1, normally Escape on a PC keyboard).
+        // Only the no-keymap path may use the physical scancode table.
+        use crate::{Key, MediaKey};
+        use xkb::keysyms::*;
+        let sym = state.key_get_one_sym(keycode);
+        let key = match sym.raw() {
+            KEY_Escape => Key::Escape,
+            KEY_BackSpace => Key::Backspace,
+            KEY_Tab | KEY_ISO_Left_Tab | KEY_KP_Tab => Key::Tab,
+            KEY_Return | KEY_KP_Enter => Key::Enter,
+            KEY_Up | KEY_KP_Up => Key::Up,
+            KEY_Down | KEY_KP_Down => Key::Down,
+            KEY_Left | KEY_KP_Left => Key::Left,
+            KEY_Right | KEY_KP_Right => Key::Right,
+            KEY_F1..=KEY_F24 => Key::Function((sym.raw() - KEY_F1 + 1) as u8),
+            KEY_XF86AudioMute => Key::Media(MediaKey::AudioMute),
+            KEY_XF86AudioLowerVolume => Key::Media(MediaKey::AudioLowerVolume),
+            KEY_XF86AudioRaiseVolume => Key::Media(MediaKey::AudioRaiseVolume),
+            KEY_XF86AudioPrev => Key::Media(MediaKey::AudioPrevious),
+            KEY_XF86AudioPlay | KEY_XF86AudioPause => Key::Media(MediaKey::AudioPlayPause),
+            KEY_XF86AudioNext => Key::Media(MediaKey::AudioNext),
+            KEY_XF86AudioStop => Key::Media(MediaKey::AudioStop),
+            KEY_XF86MonBrightnessDown => Key::Media(MediaKey::MonBrightnessDown),
+            KEY_XF86MonBrightnessUp => Key::Media(MediaKey::MonBrightnessUp),
+            _ => {
                 let ch = char::from_u32(xkb::keysym_to_utf32(sym));
                 let text = if mods.ctrl || mods.alt || mods.super_key {
                     ch.map(|c| c.to_string()).unwrap_or_default()
@@ -178,14 +201,13 @@ impl KeyboardState {
                     state.key_get_utf8(keycode)
                 };
                 if text == " " {
-                    crate::Key::Space
+                    Key::Space
                 } else if !text.is_empty() && !text.chars().any(char::is_control) {
-                    crate::Key::Text(text)
+                    Key::Text(text)
                 } else {
-                    crate::Key::Raw(code)
+                    Key::Raw(code)
                 }
             }
-            other => other,
         };
         Some((key, mods))
     }
@@ -2047,6 +2069,57 @@ mod tests {
         assert_eq!(de.translate(44).unwrap().0, crate::Key::Text("y".into()));
         assert_eq!(us.translate(21).unwrap().0, crate::Key::Text("y".into()));
         assert_eq!(us.translate(44).unwrap().0, crate::Key::Text("z".into()));
+    }
+
+    #[test]
+    fn xkb_virtual_keycodes_do_not_trigger_physical_escape() {
+        let mut keyboard = KeyboardState::default();
+        let keymap = xkb::Keymap::new_from_string(
+            &keyboard.context,
+            r#"xkb_keymap {
+                xkb_keycodes "test" {
+                    minimum = 8; maximum = 255;
+                    <TKEY> = 9; <ESCP> = 38; <LCTL> = 10;
+                };
+                xkb_types "test" { include "complete" };
+                xkb_compatibility "test" { include "complete" };
+                xkb_symbols "test" {
+                    key <TKEY> { [ t, T ] };
+                    key <ESCP> { [ Escape ] };
+                    key <LCTL> { [ Control_L ] };
+                    modifier_map Control { <LCTL> };
+                };
+            };"#
+            .into(),
+            xkb::KEYMAP_FORMAT_TEXT_V1,
+            xkb::KEYMAP_COMPILE_NO_FLAGS,
+        )
+        .expect("virtual keymap must compile");
+        keyboard.state = Some(xkb::State::new(&keymap));
+        keyboard.keymap = Some(keymap);
+        assert_eq!(
+            keyboard.translate(1).unwrap().0,
+            crate::Key::Text("t".into())
+        );
+        assert_eq!(keyboard.translate(30).unwrap().0, crate::Key::Escape);
+        let ctrl = keyboard
+            .keymap
+            .as_ref()
+            .unwrap()
+            .mod_get_index(xkb::MOD_NAME_CTRL);
+        assert_ne!(ctrl, xkb::MOD_INVALID);
+        keyboard
+            .state
+            .as_mut()
+            .unwrap()
+            .update_mask(1 << ctrl, 0, 0, 0, 0, 0);
+        let (key, mods) = keyboard.translate(1).unwrap();
+        assert_eq!(key, crate::Key::Text("t".into()));
+        assert!(mods.ctrl);
+        let physical = test_keyboard_layout("us");
+        assert_eq!(physical.translate(1).unwrap().0, crate::Key::Escape);
+        assert_eq!(physical.translate(103).unwrap().0, crate::Key::Up);
+        assert_eq!(physical.translate(28).unwrap().0, crate::Key::Enter);
     }
 
     #[test]
