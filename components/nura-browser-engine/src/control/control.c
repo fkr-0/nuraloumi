@@ -465,14 +465,16 @@ static gboolean incoming_connection(GSocketService *service,
     if (server->stopping || g_hash_table_size(server->clients) >= MAX_CLIENTS)
         return TRUE;                /* GSocketService disposes rejected conn. */
 
-    GError *error = NULL;
-    GCredentials *credentials =
-        g_socket_get_credentials(g_socket_connection_get_socket(connection),
-                                 &error);
-    gboolean authorized = error == NULL &&
-        nurabrowser_control_peer_uid_allowed(credentials, geteuid());
-    g_clear_error(&error);
-    g_clear_object(&credentials);
+    /* Authenticate the kernel UID directly. A peer in the parent PID
+     * namespace may have an unmapped PID; PID is not an authorization
+     * attribute of this private same-UID socket. Keep all credential
+     * retrieval failures and mismatched UIDs fail-closed. */
+    struct ucred peer = {0};
+    socklen_t peer_len = sizeof(peer);
+    int fd = g_socket_get_fd(g_socket_connection_get_socket(connection));
+    gboolean authorized = getsockopt(fd, SOL_SOCKET, SO_PEERCRED,
+                                     &peer, &peer_len) == 0 &&
+                          peer_len == sizeof(peer) && peer.uid == geteuid();
     if (!authorized)
         return TRUE;                /* Kernel UID only, never JSON claims. */
 
