@@ -119,6 +119,9 @@ cpu_flags='-O2 -mcpu=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=hard -mno-unaligned-a
 export CFLAGS="$cpu_flags"
 export CXXFLAGS="$cpu_flags"
 
+# Exercise the exact patched helper on the producer ABI before the expensive build.
+python3 /work/scripts/test_webcodecs_gstreamer_dimensions.py /out/src/wpewebkit-2.54.2 --require-armv7
+
 # An Arm64 kernel exposes aarch64 via uname even to genuine ARMv7 containers.
 # WebKitCommon has a supported FORCE_32BIT path for this case: without it,
 # WebKit incorrectly selects ARM64 allocator/JSC features for 32-bit objects.

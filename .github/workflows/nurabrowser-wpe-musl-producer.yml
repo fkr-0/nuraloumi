@@ -53,6 +53,8 @@ on:
       - scripts/verify_nurabrowser_runtime.py
       - scripts/test_verify_nurabrowser_runtime.py
       - scripts/test_wpe_musl_producer_ci.py
+      - scripts/test_webcodecs_gstreamer_dimensions.py
+      - scripts/webcodecs-gstreamer-dimensions-test.cpp
       - scripts/ci-probe-armv7-native-compat.sh
       - scripts/test_wpe_arm_runner_ci.py
 

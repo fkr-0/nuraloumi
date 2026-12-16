@@ -442,16 +442,15 @@ static ControlClient *client_new(ControlServer *server, GSocketConnection *conn)
 }
 
 /* Exposed only to the internal CPU tests; not part of the shared ABI. */
-gboolean nurabrowser_control_peer_uid_allowed(GCredentials *credentials,
-                                               uid_t expected_uid)
+gboolean nurabrowser_control_peer_uid_allowed(int fd, uid_t expected_uid)
 {
-    if (!credentials)
-        return FALSE;
-    GError *error = NULL;
-    uid_t peer_uid = g_credentials_get_unix_user(credentials, &error);
-    gboolean allowed = error == NULL && peer_uid == expected_uid;
-    g_clear_error(&error);
-    return allowed;
+    /* Authenticate the kernel UID directly. PID is not an authorization
+     * attribute of this private same-UID socket. Retrieval failures and
+     * mismatched UIDs remain fail-closed. */
+    struct ucred peer = {0};
+    socklen_t peer_len = sizeof(peer);
+    return getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &peer_len) == 0 &&
+           peer_len == sizeof(peer) && peer.uid == expected_uid;
 }
 
 static gboolean incoming_connection(GSocketService *service,
@@ -465,15 +464,8 @@ static gboolean incoming_connection(GSocketService *service,
     if (server->stopping || g_hash_table_size(server->clients) >= MAX_CLIENTS)
         return TRUE;                /* GSocketService disposes rejected conn. */
 
-    GError *error = NULL;
-    GCredentials *credentials =
-        g_socket_get_credentials(g_socket_connection_get_socket(connection),
-                                 &error);
-    gboolean authorized = error == NULL &&
-        nurabrowser_control_peer_uid_allowed(credentials, geteuid());
-    g_clear_error(&error);
-    g_clear_object(&credentials);
-    if (!authorized)
+    int fd = g_socket_get_fd(g_socket_connection_get_socket(connection));
+    if (!nurabrowser_control_peer_uid_allowed(fd, geteuid()))
         return TRUE;                /* Kernel UID only, never JSON claims. */
 
     client_new(server, connection);

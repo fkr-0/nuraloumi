@@ -314,14 +314,13 @@ static void test_credentials(Fixture *f, gconstpointer data)
 {
     (void) f;
     (void) data;
-    g_assert_false(nurabrowser_control_peer_uid_allowed(NULL, geteuid()));
-    GCredentials *c = g_credentials_new();
-    g_assert_true(nurabrowser_control_peer_uid_allowed(c, geteuid()));
-    GError *error = NULL;
-    g_assert_true(g_credentials_set_unix_user(c, geteuid() + 1, &error));
-    g_assert_no_error(error);
-    g_assert_false(nurabrowser_control_peer_uid_allowed(c, geteuid()));
-    g_object_unref(c);
+    int peers[2];
+    g_assert_cmpint(socketpair(AF_UNIX, SOCK_STREAM, 0, peers), ==, 0);
+    g_assert_false(nurabrowser_control_peer_uid_allowed(-1, geteuid()));
+    g_assert_true(nurabrowser_control_peer_uid_allowed(peers[0], geteuid()));
+    g_assert_false(nurabrowser_control_peer_uid_allowed(peers[0], geteuid() + 1));
+    close(peers[0]);
+    close(peers[1]);
 }
 
 static void test_no_shell(Fixture *f, gconstpointer data)

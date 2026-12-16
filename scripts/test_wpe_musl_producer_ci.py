@@ -32,6 +32,14 @@ class WpeMuslProducerCiTests(unittest.TestCase):
             self.assertIn(flag, self.builder)
         self.assertIn('python3 /work/scripts/patch_wpe_egl_bootstrap.py', self.builder)
 
+    def test_webcodecs_caps_gate_runs_before_build(self):
+        gate = 'python3 /work/scripts/test_webcodecs_gstreamer_dimensions.py /out/src/wpewebkit-2.54.2 --require-armv7'
+        self.assertIn(gate, self.builder)
+        self.assertLess(self.builder.index('wpe-source-profile.sh apply'), self.builder.index(gate))
+        self.assertLess(self.builder.index(gate), self.builder.index('cmake --build /out/build/webkit'))
+        self.assertIn('scripts/test_webcodecs_gstreamer_dimensions.py', self.workflow)
+        self.assertIn('scripts/webcodecs-gstreamer-dimensions-test.cpp', self.workflow)
+
     def test_tegra2_baseline_jit_and_source_patches(self):
         self.assertIn('-DENABLE_JIT="$target_jit" -DENABLE_DFG_JIT=OFF', self.builder)
         self.assertIn("-mcpu=cortex-a9 -mfpu=vfpv3-d16", self.builder)
@@ -55,6 +63,8 @@ class WpeMuslProducerCiTests(unittest.TestCase):
         self.assertEqual(len(patches), 3)
         diagnostic = ROOT / "patches/wpewebkit-2.54.2/0004-texturemapper-repaint-discriminator.patch"
         diag_line = "patch=" + diagnostic.name + " " + hashlib.sha256(diagnostic.read_bytes()).hexdigest()
+        caps = ROOT / "patches/wpewebkit-2.54.2/0009-webcodecs-gstreamer-typed-dimensions.patch"
+        caps_line = "patch=" + caps.name + " " + hashlib.sha256(caps.read_bytes()).hexdigest()
         def plan(options, root=ROOT):
             env = {k:v for k,v in os.environ.items() if k not in names}
             env.update(options)
@@ -71,7 +81,7 @@ class WpeMuslProducerCiTests(unittest.TestCase):
                 "patch=" + p.name + " " + hashlib.sha256(p.read_bytes()).hexdigest()
                 for p, bit in zip(patches, bits) if bit == "1"
             ]
-            self.assertEqual([x for x in result.stdout.splitlines() if x.startswith("patch=")], expected + [diag_line])
+            self.assertEqual([x for x in result.stdout.splitlines() if x.startswith("patch=")], expected + [diag_line, caps_line])
             self.assertIn("cmake_jit=" + ("ON" if bits[2] == "1" else "OFF"), result.stdout)
             self.assertIn("runtime_jit_default=OFF", result.stdout)
             profiles.add(result.stdout)
@@ -85,6 +95,7 @@ class WpeMuslProducerCiTests(unittest.TestCase):
             dest.mkdir(parents=True)
             shutil.copyfile(patches[0], dest / patches[0].name)
             shutil.copyfile(diagnostic, dest / diagnostic.name)
+            shutil.copyfile(caps, dest / caps.name)
             (dest / "9999-unselected.patch").write_text("not a real patch")
             self.assertEqual(plan({}, root).stdout, plan({}).stdout)
             self.assertNotEqual(plan({names[2]: "1"}, root).returncode, 0)
@@ -98,9 +109,9 @@ class WpeMuslProducerCiTests(unittest.TestCase):
             env.update(dict(zip(flags, ("1", "0", "0", presentation, followup))))
             return subprocess.run(["sh", str(ROOT / "scripts/wpe-source-profile.sh"),
                                    "plan", str(ROOT)], env=env, capture_output=True, text=True)
-        for presentation, followup, expected in (("0", "0", [1, 4]),
-                                                  ("1", "0", [1, 4, 5, 8]),
-                                                  ("1", "1", [1, 4, 5, 6, 7, 8])):
+        for presentation, followup, expected in (("0", "0", [1, 4, 9]),
+                                                  ("1", "0", [1, 4, 5, 8, 9]),
+                                                  ("1", "1", [1, 4, 5, 6, 7, 8, 9])):
             result = plan(presentation, followup)
             self.assertEqual(result.returncode, 0, result.stderr)
             actual = [int(line[6:10]) for line in result.stdout.splitlines()

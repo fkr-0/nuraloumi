@@ -1,0 +1,85 @@
+verified WPE 2.54.2 pinned archive f3284e19e47fcb5ac8c63c2e1c113dbd65b2423eb8a545f5b345707829004f56
+checking file Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
+patching file Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
+checking file Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
+patching file Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
+checking file Source/WTF/wtf/NuraPresentationTrace.h
+checking file Source/WTF/wtf/NuraPresentationReadback.h
+checking file Source/WebCore/platform/graphics/gstreamer/NuraGstPresentationTrace.h
+checking file Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferVideo.h
+checking file Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferVideo.cpp
+checking file Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
+Hunk #2 succeeded at 608 (offset 24 lines).
+Hunk #3 succeeded at 643 (offset 24 lines).
+checking file Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
+Hunk #1 succeeded at 67 (offset 1 line).
+Hunk #2 succeeded at 279 (offset 47 lines).
+Hunk #3 succeeded at 318 (offset 47 lines).
+Hunk #4 succeeded at 414 (offset 47 lines).
+Hunk #5 succeeded at 608 (offset 47 lines).
+checking file Source/WebKit/UIProcess/wpe/AcceleratedBackingStore.cpp
+checking file Source/WebKit/WPEPlatform/wpe/wayland/WPEViewWayland.cpp
+checking file Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.h
+checking file Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
+patching file Source/WTF/wtf/NuraPresentationTrace.h
+patching file Source/WTF/wtf/NuraPresentationReadback.h
+patching file Source/WebCore/platform/graphics/gstreamer/NuraGstPresentationTrace.h
+patching file Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferVideo.h
+patching file Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferVideo.cpp
+patching file Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
+Hunk #2 succeeded at 608 (offset 24 lines).
+Hunk #3 succeeded at 643 (offset 24 lines).
+patching file Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
+Hunk #1 succeeded at 67 (offset 1 line).
+Hunk #2 succeeded at 279 (offset 47 lines).
+Hunk #3 succeeded at 318 (offset 47 lines).
+Hunk #4 succeeded at 414 (offset 47 lines).
+Hunk #5 succeeded at 608 (offset 47 lines).
+patching file Source/WebKit/UIProcess/wpe/AcceleratedBackingStore.cpp
+patching file Source/WebKit/WPEPlatform/wpe/wayland/WPEViewWayland.cpp
+patching file Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.h
+patching file Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
+depth=1
+live=0
+jit=0
+cmake_jit=OFF
+runtime_jit_default=OFF
+patch=0001-acceleratedsurface-depth-only-fallback.patch d78199b298fc751b5b4085e4ec14a956984ce00b3683ff81b4ed88d9deca089d
+patch=0004-texturemapper-repaint-discriminator.patch 5d5d87476da26267f977fd81254349b47eb5ad27eef21df33f940eac0f47693b
+patch=0005-presentation-boundary-trace.patch 4b91ecfc7687924311a8081bbe8ad85bd780cc539fc4c00a37eec5098fb3079a
+source profile options must be 0 or 1
+PASS real GLES2 texture: black/nonblack, changing hash, SHA256 and export FBO agree, framebuffer/pack restored, commit reuse, invalid ROI rejected
+NURA_PRESENTATION event=gst_sample mono_us=328337684040 pid=102 thread=0x55f6c5694470 composition=0 frame=1 buffer=0x55f6c39291c0 pts_ns=0 duration_ns=18446744073709551615 format=RGBA width=8 height=8 memories=1 sync_meta=0
+NURA_PRESENTATION event=gst_memory mono_us=328337684074 pid=102 thread=0x55f6c5694470 composition=0 frame=1 plane=0 kind=gl texture=1 target=1 format=6408 context=0x55f6c3abaf50 stride=32
+NURA_PRESENTATION event=gst_sample mono_us=328337684104 pid=102 thread=0x55f6c5694470 composition=0 frame=2 buffer=0x55f6c39291c0 pts_ns=1000000000 duration_ns=18446744073709551615 format=RGBA width=8 height=8 memories=1 sync_meta=0
+NURA_PRESENTATION event=gst_memory mono_us=328337684107 pid=102 thread=0x55f6c5694470 composition=0 frame=2 plane=0 kind=gl texture=2 target=1 format=6408 context=0x55f6c3abaf50 stride=32
+PASS real GLES2 texture: black/nonblack, changing hash, SHA256 and export FBO agree, framebuffer/pack restored, commit reuse, invalid ROI rejected
+NURA_PRESENTATION event=gst_sample mono_us=328337724325 pid=148 thread=0x55cbd50a4410 composition=0 frame=1 buffer=0x55cbd33391c0 pts_ns=0 duration_ns=18446744073709551615 format=RGBA width=8 height=8 memories=1 sync_meta=0
+NURA_PRESENTATION event=gst_memory mono_us=328337724363 pid=148 thread=0x55cbd50a4410 composition=0 frame=1 plane=0 kind=gl texture=1 target=1 format=6408 context=0x55cbd34caf50 stride=32
+NURA_PRESENTATION event=gst_texture_pixels mono_us=328337724376 pid=148 thread=0x55cbd50a4410 composition=0 frame=1 plane=0 texture=1 context=0x55cbd34caf50 fbo=2 width=8 height=8 status=ok pixels=64 nonzero_rgb=0 hash=d219fe4d821f6d25 sha256=2c893cd47b6757133987906e00c55e6dcce3c567b9df9e7f91ffecd3604cc6a6 renderer="llvmpipe (LLVM 19.1.7, 256 bits)" vendor="Mesa"
+NURA_PRESENTATION event=gst_sample mono_us=328337724404 pid=148 thread=0x55cbd50a4410 composition=0 frame=2 buffer=0x55cbd33391c0 pts_ns=1000000000 duration_ns=18446744073709551615 format=RGBA width=8 height=8 memories=1 sync_meta=0
+NURA_PRESENTATION event=gst_memory mono_us=328337724406 pid=148 thread=0x55cbd50a4410 composition=0 frame=2 plane=0 kind=gl texture=2 target=1 format=6408 context=0x55cbd34caf50 stride=32
+NURA_PRESENTATION event=gst_texture_pixels mono_us=328337724413 pid=148 thread=0x55cbd50a4410 composition=0 frame=2 plane=0 texture=2 context=0x55cbd34caf50 fbo=2 width=8 height=8 status=ok pixels=64 nonzero_rgb=64 hash=61259c7915efb125 sha256=38b51444847fe9f51987d5b7f9ec5a350f7dce78d93d67e0117081afd3fe2626 renderer="llvmpipe (LLVM 19.1.7, 256 bits)" vendor="Mesa"
+PASS real GLES2 texture: black/nonblack, changing hash, SHA256 and export FBO agree, framebuffer/pack restored, commit reuse, invalid ROI rejected
+test_arm64_kernel_must_not_be_mistaken_for_armv7_userspace (test_wpe_musl_producer_ci.WpeMuslProducerCiTests.test_arm64_kernel_must_not_be_mistaken_for_armv7_userspace) ... ok
+test_build_is_bounded_and_preserves_failure_status (test_wpe_musl_producer_ci.WpeMuslProducerCiTests.test_build_is_bounded_and_preserves_failure_status) ... ok
+test_build_shell_syntax_parses_without_docker (test_wpe_musl_producer_ci.WpeMuslProducerCiTests.test_build_shell_syntax_parses_without_docker) ... ok
+test_checkpoint_rejects_traversal_member (test_wpe_musl_producer_ci.WpeMuslProducerCiTests.test_checkpoint_rejects_traversal_member) ... skipped 'zstd required for archive smoke'
+test_checkpoint_round_trip_and_rejects_wrong_digest (test_wpe_musl_producer_ci.WpeMuslProducerCiTests.test_checkpoint_round_trip_and_rejects_wrong_digest) ... skipped 'zstd required for archive smoke'
+test_checkpoint_shell_syntax (test_wpe_musl_producer_ci.WpeMuslProducerCiTests.test_checkpoint_shell_syntax) ... ok
+test_diagnostics_survive_failure_but_candidate_is_success_only (test_wpe_musl_producer_ci.WpeMuslProducerCiTests.test_diagnostics_survive_failure_but_candidate_is_success_only) ... ok
+test_gpu_cache_gate_falsifies_disabled_or_missing_features (test_wpe_musl_producer_ci.WpeMuslProducerCiTests.test_gpu_cache_gate_falsifies_disabled_or_missing_features) ... ok
+test_gpu_media_is_mandatory_in_real_cmake_invocation (test_wpe_musl_producer_ci.WpeMuslProducerCiTests.test_gpu_media_is_mandatory_in_real_cmake_invocation) ... ok
+test_native_producer_requires_gpu_media_contract (test_wpe_musl_producer_ci.WpeMuslProducerCiTests.test_native_producer_requires_gpu_media_contract) ... ok
+test_never_pretends_candidate_is_deployable (test_wpe_musl_producer_ci.WpeMuslProducerCiTests.test_never_pretends_candidate_is_deployable) ... ok
+test_profile_matrix_and_fail_closed (test_wpe_musl_producer_ci.WpeMuslProducerCiTests.test_profile_matrix_and_fail_closed) ... ok
+test_real_arm64_host_executes_armv7_directly (test_wpe_musl_producer_ci.WpeMuslProducerCiTests.test_real_arm64_host_executes_armv7_directly) ... ok
+test_required_gst_factories_are_probed_before_build (test_wpe_musl_producer_ci.WpeMuslProducerCiTests.test_required_gst_factories_are_probed_before_build) ... ok
+test_resume_requires_exact_source_and_unqualified_state (test_wpe_musl_producer_ci.WpeMuslProducerCiTests.test_resume_requires_exact_source_and_unqualified_state) ... ok
+test_tegra2_baseline_jit_and_source_patches (test_wpe_musl_producer_ci.WpeMuslProducerCiTests.test_tegra2_baseline_jit_and_source_patches) ... ok
+test_timeout_interval_is_accepted_by_coreutils (test_wpe_musl_producer_ci.WpeMuslProducerCiTests.test_timeout_interval_is_accepted_by_coreutils) ... ok
+
+----------------------------------------------------------------------
+Ran 17 tests in 0.123s
+
+OK (skipped=2)
