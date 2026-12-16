@@ -327,6 +327,10 @@ tab_destroy(gpointer data)
     g_signal_handler_disconnect(tab->view, tab->loading_signal);
     g_signal_handler_disconnect(tab->view, tab->load_signal);
     g_signal_handler_disconnect(tab->view, tab->failure_signal);
+    /* Stop an unfinished navigation before dropping the tab's ownership.
+     * Completed pages are left alone; WebKit owns their media teardown. */
+    if (webkit_web_view_is_loading(tab->view))
+        webkit_web_view_stop_loading(tab->view);
     g_object_unref(tab->view);
     g_free(tab);
 }
