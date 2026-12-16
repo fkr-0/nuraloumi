@@ -1,0 +1,59 @@
+{
+  "schema": "nuraloumi-soie-armhf-contract-v1",
+  "profile": "armhf-glibc-vfpv3-d16",
+  "source": {
+    "soie": "0cca51b69b8bd775c99db4aedc45265e607cc400",
+    "version": "0.2.1",
+    "s1": "c1811e0c4a1e57a5fd23647c9015b794c2cab155",
+    "s2": "244974a7557a22fa5ae58ed6b61b8c3f0fb12cc5",
+    "s3": "445f99e8c9b09f2bbe131070cc05b34d36a1503c",
+    "s4": "f354a75ecac9437c80194a60eac8b340fa712b26",
+    "patches": [
+      "42dcf4c856379f55dc70cf58fd4d6f874802df7a5c27a34e2b5c8dff0b745fd8",
+      "47bff182d00942d8637e1fdcf2649d110d5e5ad2ea06827e00e6e941fcf26b6f"
+    ]
+  },
+  "sealed": {
+    "source": [
+      "a1428b67b77ff57b74a2d420058ef8ca6b46749c730059c207626f32cb6e706a",
+      "soie.tar"
+    ],
+    "runtime": [
+      "c3777397d4db1ce062527b5068dbad3a57a04b8171262e81eb4b350da121a49e",
+      "nurasoie-armhf-glibc-js1.tar"
+    ],
+    "s1_evidence": [
+      "114a800756a5b402607e345d6f5966bad2b73f956f72861c063e1b75895283f0",
+      "nurasoie-armhf-glibc-js1-evidence.tar"
+    ],
+    "s4_evidence": [
+      "a0eebe0a75ee14683065bd234f6c264cba2ded7fe1481c6d7471107da9253a1c",
+      "s4-debian-cross-evidence.tar"
+    ]
+  },
+  "required_proofs": [
+    "linked-armhf.log",
+    "ordinary-launch.log",
+    "no-neon-d32.log",
+    "loader-closure.log",
+    "package-inventory.txt",
+    "runtime-data.log",
+    "chrome-rpc-wayland.log",
+    "extension-policy.log",
+    "generic-x86.log",
+    "wpe-default.log",
+    "s1-s4-review.log"
+  ],
+  "package": "nuraloumi-soie",
+  "engine_path": "usr/libexec/nuraloumi/soie/nurasoie-core",
+  "private_libraries": {
+    "libwebp.so.7": "libwebp.so.7.1.10",
+    "libsharpyuv.so.0": "libsharpyuv.so.0.1.1",
+    "libwebpmux.so.3": "libwebpmux.so.3.1.1",
+    "libwebpdemux.so.2": "libwebpdemux.so.2.0.16"
+  },
+  "default_backend": "wpe",
+  "selected_backend": "soie",
+  "javascript": false,
+  "downloads": false
+}

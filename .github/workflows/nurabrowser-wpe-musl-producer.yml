@@ -3,6 +3,14 @@ name: NuraBrowser WPE ARMv7 musl candidate
 on:
   workflow_dispatch:
     inputs:
+      qualification_run_id:
+        description: 'Exact successful independently authorized same-source qualification run (optional)'
+        required: false
+        type: string
+      qualification_receipt_sha256:
+        description: 'Trusted SHA256 of the observed qualification receipt from that run'
+        required: false
+        type: string
       probe_only:
         description: 'Run a short native AArch32-on-Arm64 capability probe; skip the long WPE build'
         required: false
@@ -55,11 +63,17 @@ on:
       - scripts/ci-fetch-nurabrowser-wpe-source.sh
       - scripts/ci-build-nurabrowser-wpe-musl.sh
       - scripts/wpe-source-profile.sh
+      - scripts/wpe-producer-profile.sh
       - patches/wpewebkit-2.54.2/**
       - scripts/ci-wpe-checkpoint.sh
       - components/nura-browser-engine/**
       - scripts/verify_nurabrowser_runtime.py
       - scripts/test_verify_nurabrowser_runtime.py
+      - scripts/assemble_nurabrowser_runtime.py
+      - scripts/test_assemble_nurabrowser_runtime.py
+      - scripts/nurabrowser_runtime_archive.py
+      - scripts/admit_nurabrowser_qualification.py
+      - scripts/ci-admit-nurabrowser-qualification.sh
       - scripts/test_wpe_musl_producer_ci.py
       - scripts/test_webcodecs_gstreamer_dimensions.py
       - scripts/webcodecs-gstreamer-dimensions-test.cpp
@@ -137,17 +151,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 -m unittest scripts/test_verify_nurabrowser_runtime.py -v
+          python3 -c 'import yaml' || { sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends python3-yaml; }
+          python3 -m unittest scripts/test_verify_nurabrowser_runtime.py scripts/test_assemble_nurabrowser_runtime.py -v
           python3 -m unittest scripts/test_wpe_musl_producer_ci.py -v
           sh scripts/ci-fetch-nurabrowser-wpe-source.sh target/wpe-source
       - name: Reject incomplete resume selection
         if: ${{ github.event_name == 'workflow_dispatch' }}
         shell: bash
         env:
+          MEDIA_ENABLED: ${{ inputs.media_enabled }}
           RESUME_RUN: ${{ inputs.resume_run_id }}
           RESUME_SHA256: ${{ inputs.resume_archive_sha256 }}
-          MEDIA_ENABLED: ${{ inputs.media_enabled && '1' || '0' }}
-          GPU_GBM_ENABLED: ${{ inputs.gpu_gbm_enabled && '1' || '0' }}
         run: |
           set -euo pipefail
           if [[ -n "$RESUME_RUN" && -z "$RESUME_SHA256" ]] || \
@@ -155,12 +169,8 @@ jobs:
             echo 'Both WPE checkpoint run ID and SHA256 are required together' >&2
             exit 2
           fi
-          if [[ "$MEDIA_ENABLED" = 1 && -n "$RESUME_RUN" ]]; then
-            echo 'Media-enabled WPE requires a fresh build; do not resume the no-video Ninja tree' >&2
-            exit 2
-          fi
-          if [[ "$GPU_GBM_ENABLED" = 1 && -n "$RESUME_RUN" ]]; then
-            echo 'GBM renderpath requires a fresh build; do not resume the old texture-renderer Ninja tree' >&2
+          if [[ "$MEDIA_ENABLED" = true && -n "$RESUME_RUN" ]]; then
+            echo 'sl101-media requires a fresh isolated build' >&2
             exit 2
           fi
       - name: Validate exact same-commit resume provenance
@@ -218,7 +228,7 @@ jobs:
               -e CI_SOURCE_SHA="$GITHUB_SHA" \
               -e CI_WPE_MEDIA="${{ (github.event_name != 'workflow_dispatch' || inputs.media_enabled) && '1' || '0' }}" \
               -e CI_WPE_ALLOW_NO_VIDEO_DIAGNOSTIC="${{ github.event_name == 'workflow_dispatch' && inputs.allow_no_video_diagnostic && '1' || '0' }}" \
-              -e CI_WPE_DEPTH_PATCH="${{ (github.event_name != 'workflow_dispatch' || inputs.depth_patch) && '1' || '0' }}" \
+              -e CI_WPE_DEPTH_PATCH="${{ (github.event_name != 'workflow_dispatch' || (inputs.media_enabled && inputs.depth_patch)) && '1' || '0' }}" \
               -e CI_WPE_LIVE_PATCH="${{ github.event_name == 'workflow_dispatch' && inputs.live_patch && '1' || '0' }}" \
               -e CI_WPE_BASELINE_JIT="${{ github.event_name == 'workflow_dispatch' && inputs.baseline_jit && '1' || '0' }}" \
               -e CI_WPE_PRESENTATION_TRACE="${{ github.event_name == 'workflow_dispatch' && inputs.presentation_trace && '1' || '0' }}" \
@@ -245,7 +255,7 @@ jobs:
             test "$builder_rc" -eq 0 || exit "$builder_rc"
             exit "$log_rc"
           fi
-          if [[ "${{ inputs.media_enabled && '1' || '0' }}" = 1 ]]; then
+          if [[ "${{ (github.event_name != 'workflow_dispatch' || inputs.media_enabled) && '1' || '0' }}" = 1 ]]; then
             test -s target/wpe-producer-candidate/nurabrowser-wpe-musl-candidate.tar
           else
             test -s target/wpe-producer-candidate/nurabrowser-wpe-musl-no-video-diagnostic-only.tar
@@ -298,15 +308,71 @@ jobs:
         if: ${{ success() }}
         uses: actions/upload-artifact@v4
         with:
-          name: nurabrowser-wpe-musl-${{ inputs.media_enabled && 'unqualified' || 'no-video-diagnostic-only' }}-${{ github.sha }}
+          name: nurabrowser-wpe-musl-${{ (github.event_name != 'workflow_dispatch' || inputs.media_enabled) && 'unqualified' || 'no-video-diagnostic-only' }}-${{ github.sha }}
           path: |
-            target/wpe-producer-candidate/nurabrowser-wpe-musl-${{ inputs.media_enabled && 'candidate' || 'no-video-diagnostic-only' }}.tar
+            target/wpe-producer-candidate/nurabrowser-wpe-musl-${{ (github.event_name != 'workflow_dispatch' || inputs.media_enabled) && 'candidate' || 'no-video-diagnostic-only' }}.tar
             target/wpe-producer-candidate/CANDIDATE-ONLY.txt
             target/wpe-producer-candidate/SHA256SUMS.txt
             target/wpe-producer-candidate/STAGED-SHA256SUMS.txt
             target/wpe-producer-candidate/ALPINE-PACKAGES.txt
             target/wpe-producer-candidate/SOURCE-PROFILE.txt
-            target/wpe-producer-candidate/GSTREAMER-VERSION.txt
+            target/wpe-producer-candidate/PRODUCER-CAPABILITIES.txt
+            target/wpe-producer-candidate/PRODUCER-PROFILE.txt
+            target/wpe-producer-candidate/CMAKE-CAPABILITIES.txt
             target/wpe-producer-candidate/GSTREAMER-FACTORIES.txt
+            target/wpe-producer-candidate/GSTREAMER-VERSION.txt
           if-no-files-found: error
           retention-days: 7
+
+      # Candidate upload above is retained even if a selected receipt fails.
+      # The repository owner must explicitly authorize an independent issuer
+      # through NURABROWSER_QUALIFICATION_WORKFLOW. No issuer is inferred.
+      - name: Admit exact independent qualification receipt run
+        id: qualification
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QUALIFICATION_RUN_ID: ${{ inputs.qualification_run_id }}
+          QUALIFICATION_RECEIPT_SHA256: ${{ inputs.qualification_receipt_sha256 }}
+          QUALIFICATION_WORKFLOW: ${{ vars.NURABROWSER_QUALIFICATION_WORKFLOW }}
+        run: bash scripts/ci-admit-nurabrowser-qualification.sh
+
+      - name: Download admitted qualification receipt and runtime payload
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.media_enabled && steps.qualification.outputs.ready == '1' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: nurabrowser-qualification-musl-${{ github.sha }}
+          run-id: ${{ inputs.qualification_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/browser-qualification-input
+
+      - name: Assemble and verify receipt-bound runtime
+        id: assemble
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.media_enabled && steps.qualification.outputs.ready == '1' }}
+        shell: bash
+        env:
+          RECEIPT_SHA: ${{ inputs.qualification_receipt_sha256 }}
+        run: |
+          set -euo pipefail
+          command -v llvm-objdump >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends llvm; }
+          input="$RUNNER_TEMP/browser-qualification-input"
+          python3 scripts/assemble_nurabrowser_runtime.py \
+            --tree-archive "$input/runtime.tar" --receipt "$input/receipt.json" \
+            --sandbox-log "$input/sandbox-startup.log" --receipt-sha256 "$RECEIPT_SHA" \
+            --engine "$PWD/target/wpe-producer-candidate/stage/usr/libexec/nuraloumi/browser/nurabrowser-core" --out "$RUNNER_TEMP/browser-qualified" \
+            --source-sha "$GITHUB_SHA" --target "armv7-unknown-linux-musleabihf" \
+            --producer-inventory "$PWD/target/wpe-producer-candidate/PRODUCER-CAPABILITIES.txt"
+          python3 scripts/nurabrowser_runtime_archive.py pack \
+            --tree "$RUNNER_TEMP/browser-qualified" --out "$RUNNER_TEMP/browser-qualified-artifact"
+          printf 'ready=1\n' >> "$GITHUB_OUTPUT"
+
+      - name: Upload receipt-bound qualified runtime
+        if: ${{ github.event_name == 'workflow_dispatch' && steps.assemble.outputs.ready == '1' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: nurabrowser-wpe-musl-qualified-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/browser-qualified-artifact/runtime.json
+            ${{ runner.temp }}/browser-qualified-artifact/runtime.tar
+          if-no-files-found: error
+          retention-days: 14

@@ -54,6 +54,29 @@ static void on_load_changed(WebKitWebView *view, WebKitLoadEvent stage,
 static gboolean
 configure_webcodecs_compatibility(WebKitWebView *view, GError **error)
 {
+#ifndef NURA_PRODUCER_PROFILE
+#define NURA_PRODUCER_PROFILE "system"
+#endif
+    /* The distro SDK may contain video even for the browser-only engine.
+     * Disable media elements/MSE before loading a page. An explicitly
+     * selected media-capable producer leaves ordinary WebKit settings alone;
+     * this does not assert codec, GL, or physical presentation availability. */
+    if (g_strcmp0(NURA_PRODUCER_PROFILE, "browser-only") == 0) {
+        WebKitSettings *settings = webkit_web_view_get_settings(view);
+        if (!settings) {
+            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                                "WPE browser-only settings unavailable");
+            return FALSE;
+        }
+        webkit_settings_set_enable_media(settings, FALSE);
+        webkit_settings_set_enable_mediasource(settings, FALSE);
+        if (webkit_settings_get_enable_media(settings) ||
+            webkit_settings_get_enable_mediasource(settings)) {
+            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                                "WPE browser-only media policy not applied");
+            return FALSE;
+        }
+    }
     const char *disable_video = g_getenv("NURA_DISABLE_WEB_CODECS_VIDEO");
     if (!disable_video || g_strcmp0(disable_video, "0") == 0)
         return TRUE;

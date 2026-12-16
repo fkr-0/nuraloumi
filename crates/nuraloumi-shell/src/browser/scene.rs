@@ -147,7 +147,7 @@ pub fn browser_scene(
             &mut hits,
             item,
             Rect::new(i as f64 * tab_width, 0.0, tab_width, TAB_HEIGHT),
-            !item.enabled,
+            item.subtitle.as_deref() == Some("Active tab"),
             &theme,
         );
     }
@@ -190,6 +190,8 @@ pub fn browser_scene(
             (item.id.starts_with("browser.bookmark.")
                 && item.id != "browser.bookmark.toggle"
                 && item.id != "browser.bookmark.expand")
+                || item.id == "browser.backend"
+                || item.id.starts_with("browser.history.")
                 || item.id == "browser.status"
         })
         .collect();

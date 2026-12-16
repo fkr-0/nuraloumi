@@ -123,6 +123,13 @@ impl OwnedEngine {
         })
     }
 
+    /// The still-owned, unreaped child identity, not a discovered process.
+    /// This module is also imported by the standalone lifecycle test binary.
+    #[allow(dead_code)]
+    pub(crate) fn child_pid(&self) -> Option<u32> {
+        self.child.as_ref().map(Child::id)
+    }
+
     // WNOWAIT preserves the leader's PID until all group signals have been
     // sent. Child::try_wait alone would reap it before we can clean up helpers.
     fn exited(child: &Child) -> io::Result<Option<String>> {

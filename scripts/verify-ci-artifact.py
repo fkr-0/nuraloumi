@@ -10,6 +10,15 @@ import subprocess
 import sys
 import tarfile
 
+try:
+    from scripts.verify_nurabrowser_runtime import (
+        EXECUTABLE_ROLES, PROCESS_NAMES, REQUIRED, ROLES, verify_receipt,
+    )
+except ModuleNotFoundError:
+    from verify_nurabrowser_runtime import (
+        EXECUTABLE_ROLES, PROCESS_NAMES, REQUIRED, ROLES, verify_receipt,
+    )
+
 REPO = "fkr-0/nuraloumi"
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 HEXDIGEST = re.compile(r"[0-9a-f]{64}\Z")
@@ -76,7 +85,7 @@ def checksum_file(root: Path, listing: Path) -> set[str]:
     return checked
 
 
-def verify_downloaded(folder: Path, lane: str, sha: str, expected_version: str | None = None) -> dict:
+def verify_downloaded(folder: Path, lane: str, sha: str, expected_version: str | None = None, *, allow_fixture=False) -> dict:
     require(lane in LANES and bool(SHA.fullmatch(sha)), "invalid lane or SHA")
     _, _, target = LANES[lane]
     require(checksum_file(folder, folder / "SHA256SUMS.txt") == {"nuraloumi-ci.tar"},
@@ -152,7 +161,7 @@ def verify_downloaded(folder: Path, lane: str, sha: str, expected_version: str |
         require(browser.get("schema") == "nuraloumi-browser-runtime-v1" and
                 browser.get("source_sha") == sha and browser.get("target") == target and
                 browser.get("abi") == expected_abi and
-                SHA.fullmatch(browser.get("producer_revision", "")),
+                browser.get("producer_revision") == sha,
                 "browser runtime provenance/ABI mismatch")
         qualifications = browser.get("qualification", {})
         require(isinstance(qualifications, dict) and
@@ -162,8 +171,7 @@ def verify_downloaded(folder: Path, lane: str, sha: str, expected_version: str |
         browser_records = browser.get("files", [])
         require(isinstance(browser_records, list) and browser_records,
                 "browser runtime has no file inventory")
-        roles, names = set(), set()
-        executable_roles = {"engine", "webprocess", "bwrap", "xdg-dbus-proxy", "loader"}
+        roles, names, processes = set(), set(), {}
         for entry in browser_records:
             require(isinstance(entry, dict) and set(entry) == {"path", "sha256", "role"},
                     "malformed browser runtime inventory entry")
@@ -173,21 +181,29 @@ def verify_downloaded(folder: Path, lane: str, sha: str, expected_version: str |
             path = PurePosixPath(name)
             require(name and path.as_posix() == name and not path.is_absolute() and
                     all(part not in (".", "..") for part in name.split("/")) and
-                    name not in names and role in executable_roles | {"library", "module"} and
+                    name not in names and role in ROLES and
                     bool(HEXDIGEST.fullmatch(digest)),
                     "unsafe browser runtime path/digest")
             names.add(name)
             roles.add(role)
             require(hashlib.sha256(files.get(browser_prefix + name, b"")).hexdigest() == digest,
                     f"missing or altered browser runtime payload: {name}")
-            if role in executable_roles:
+            if role in EXECUTABLE_ROLES:
                 require(bool(file_modes.get(browser_prefix + name, 0) & 0o111),
                         f"browser process or loader not executable in tar: {name}")
-        require({"engine", "webprocess", "bwrap", "xdg-dbus-proxy", "loader", "library", "module"} <= roles and
+            elif role == "resource":
+                require(not file_modes.get(browser_prefix + name, 0) & 0o111,
+                        f"browser resource executable in tar: {name}")
+            if role in PROCESS_NAMES:
+                require(name.endswith("/" + PROCESS_NAMES[role]) and role not in processes,
+                        f"invalid or duplicate browser process: {name}")
+                processes[role] = path.parent
+        require(REQUIRED | {"library", "module"} <= roles and
                 any(e["role"] == "engine" and e["path"] == "nurabrowser-core" for e in browser_records) and
-                any(e["role"] == "webprocess" and e["path"].endswith("/WPEWebProcess") for e in browser_records) and
+                len(set(processes.values())) == 1 and
                 {name.removeprefix(browser_prefix) for name in files if name.startswith(browser_prefix)} == names | {"runtime.json"},
                 "browser runtime missing mandatory process/helper/module or partial archive")
+        verify_receipt(browser.get("qualification_receipt"), browser, allow_fixture=allow_fixture)
         for name in binaries:
             data = files.get("bin/" + name, b"")
             require(len(data) >= 52 and data[:5] == b"\x7fELF\x01"

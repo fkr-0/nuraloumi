@@ -33,6 +33,7 @@ def sample(folder: Path, target: str = "debian", version: str = "0.0.4-dev.2") -
     records = {f"bin/{name}": elf_fixture() for name in BINS}
     browser_payload = {
         "nurabrowser-core": "engine", "libexec/WPEWebProcess": "webprocess",
+        "libexec/WPENetworkProcess": "networkprocess", "share/data": "resource",
         "bin/bwrap": "bwrap", "bin/xdg-dbus-proxy": "xdg-dbus-proxy",
         "lib/ld-armhf.so": "loader", "lib/libWPE.so": "library",
         "lib/modules/webkit.so": "module",
@@ -45,11 +46,18 @@ def sample(folder: Path, target: str = "debian", version: str = "0.0.4-dev.2") -
         browser_records.append({"path": name, "role": role,
                                 "sha256": hashlib.sha256(content).hexdigest()})
     browser = {"schema": "nuraloumi-browser-runtime-v1", "source_sha": SHA,
-               "producer_revision": "b" * 40, "target": triple,
+               "producer_revision": SHA, "target": triple,
                "abi": "musl" if target == "alpine" else "glibc",
                "qualification": {key: "PASS" for key in
                                  ("sandbox", "instruction_closure", "dlopen_closure", "webprocess", "review")},
                "files": browser_records}
+    browser["qualification_receipt"] = {
+        "schema": "nuraloumi-browser-qualification-receipt-v1", "kind": "fixture",
+        **{key: browser[key] for key in ("source_sha", "producer_revision", "target", "abi",
+                                          "qualification", "files")},
+        "sandbox_startup": {"sandbox_enabled": True, "webprocess_started": True,
+                            "log_sha256": hashlib.sha256(b"offline fixture").hexdigest()},
+    }
     records[prefix + "runtime.json"] = json.dumps(browser).encode()
     manifest = (
         "schema=nuraloumi-package-manifest-v1\n"
@@ -73,7 +81,7 @@ def sample(folder: Path, target: str = "debian", version: str = "0.0.4-dev.2") -
             info.size = len(data)
             if name.startswith(prefix):
                 role = browser_payload.get(name.removeprefix(prefix))
-                if role in {"engine", "webprocess", "bwrap", "xdg-dbus-proxy", "loader"}:
+                if role in {"engine", "webprocess", "networkprocess", "bwrap", "xdg-dbus-proxy", "loader"}:
                     info.mode = 0o755
             archive.addfile(info, io.BytesIO(data))
     digest = hashlib.sha256((folder / "nuraloumi-ci.tar").read_bytes()).hexdigest()
@@ -118,7 +126,7 @@ class VerifierTests(unittest.TestCase):
             sample(path)
             (path / "ELF-AUDIT.txt").write_text("PASS dummy test\n")
             with self.assertRaisesRegex(ValueError, "ELF audit incomplete"):
-                verifier.verify_downloaded(path, "debian", SHA)
+                verifier.verify_downloaded(path, "debian", SHA, allow_fixture=True)
         with tempfile.TemporaryDirectory() as d:
             path = Path(d)
             sample(path)
@@ -132,7 +140,7 @@ class VerifierTests(unittest.TestCase):
                 f"{hashlib.sha256(tar.read_bytes()).hexdigest()}  nuraloumi-ci.tar\n"
             )
             with self.assertRaisesRegex(ValueError, "partial or extra tar bundle"):
-                verifier.verify_downloaded(path, "debian", SHA)
+                verifier.verify_downloaded(path, "debian", SHA, allow_fixture=True)
 
     def test_wrong_elf_abi_fails_with_rehashed_bundle(self):
         with tempfile.TemporaryDirectory() as d:
@@ -163,7 +171,7 @@ class VerifierTests(unittest.TestCase):
                 f"{hashlib.sha256(tar.read_bytes()).hexdigest()}  nuraloumi-ci.tar\n"
             )
             with self.assertRaisesRegex(ValueError, "tar manifest SHA256 mismatch"):
-                verifier.verify_downloaded(path, "debian", SHA)
+                verifier.verify_downloaded(path, "debian", SHA, allow_fixture=True)
     def test_non_executable_browser_engine_tar_fails(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d)
@@ -181,6 +189,13 @@ class VerifierTests(unittest.TestCase):
                 f"{hashlib.sha256(tar.read_bytes()).hexdigest()}  nuraloumi-ci.tar\n"
             )
             with self.assertRaisesRegex(ValueError, "not executable in tar"):
+                verifier.verify_downloaded(path, "debian", SHA, allow_fixture=True)
+
+    def test_release_verifier_rejects_explicit_fixture_receipt(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d)
+            sample(path)
+            with self.assertRaisesRegex(ValueError, "fixture or unobserved"):
                 verifier.verify_downloaded(path, "debian", SHA)
 
     def test_valid_debian_and_alpine_fixtures(self):
@@ -188,7 +203,7 @@ class VerifierTests(unittest.TestCase):
             with self.subTest(lane=lane), tempfile.TemporaryDirectory() as d:
                 path = Path(d)
                 sample(path, lane)
-                result = verifier.verify_downloaded(path, lane, SHA)
+                result = verifier.verify_downloaded(path, lane, SHA, allow_fixture=True)
                 self.assertEqual(result["sha"], SHA)
                 self.assertEqual(result["version"], "0.0.4-dev.2")
 
@@ -197,10 +212,10 @@ class VerifierTests(unittest.TestCase):
             with self.subTest(lane=lane), tempfile.TemporaryDirectory() as d:
                 path = Path(d)
                 sample(path, lane, version="0.0.8-rc.1")
-                result = verifier.verify_downloaded(path, lane, SHA, "0.0.8-rc.1")
+                result = verifier.verify_downloaded(path, lane, SHA, "0.0.8-rc.1", allow_fixture=True)
                 self.assertEqual(result["version"], "0.0.8-rc.1")
                 with self.assertRaisesRegex(ValueError, "release version mismatch"):
-                    verifier.verify_downloaded(path, lane, SHA, "0.0.8")
+                    verifier.verify_downloaded(path, lane, SHA, "0.0.8", allow_fixture=True)
 
     def test_tampered_native_package_or_manifest_fails_closed(self):
         with tempfile.TemporaryDirectory() as d:
@@ -208,22 +223,22 @@ class VerifierTests(unittest.TestCase):
             sample(path)
             (path / "native-deb/nuraloumi_0.0.4~dev.2_armhf.deb").write_bytes(b"tamper")
             with self.assertRaisesRegex(ValueError, "SHA256 mismatch"):
-                verifier.verify_downloaded(path, "debian", SHA)
+                verifier.verify_downloaded(path, "debian", SHA, allow_fixture=True)
         with tempfile.TemporaryDirectory() as d:
             path = Path(d)
             sample(path)
             (path / "nuraloumi-ci/MANIFEST.txt").write_text("changed")
             with self.assertRaises(ValueError):
-                verifier.verify_downloaded(path, "debian", SHA)
+                verifier.verify_downloaded(path, "debian", SHA, allow_fixture=True)
 
     def test_wrong_abi_sha_or_build_status_fails_closed(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d)
             sample(path)
             with self.assertRaisesRegex(ValueError, "manifest target mismatch"):
-                verifier.verify_downloaded(path, "alpine", SHA)
+                verifier.verify_downloaded(path, "alpine", SHA, allow_fixture=True)
             with self.assertRaisesRegex(ValueError, "manifest git_commit mismatch"):
-                verifier.verify_downloaded(path, "debian", "b" * 40)
+                verifier.verify_downloaded(path, "debian", "b" * 40, allow_fixture=True)
         run = dict(
             status="completed", conclusion="success", headSha=SHA,
             headBranch="main", event="push",

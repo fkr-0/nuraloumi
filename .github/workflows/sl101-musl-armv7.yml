@@ -45,6 +45,11 @@ on:
       - scripts/test_native_packages_ci.py
       - scripts/verify_nurabrowser_runtime.py
       - scripts/test_verify_nurabrowser_runtime.py
+      - scripts/assemble_nurabrowser_runtime.py
+      - scripts/test_assemble_nurabrowser_runtime.py
+      - scripts/nurabrowser_runtime_archive.py
+      - scripts/admit_nurabrowser_qualification.py
+      - scripts/ci-admit-nurabrowser-qualification.sh
       - scripts/audit_nurabrowser_wpe_candidate.py
       - scripts/test_audit_nurabrowser_wpe_candidate.py
       - scripts/verify-ci-artifact.py
@@ -56,6 +61,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   alpine-armv7-musl:
@@ -79,7 +85,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
-            clang lld llvm pkg-config binutils file python3
+            clang lld llvm pkg-config binutils file python3 python3-yaml
           docker --version
           clang --version
           llvm-objdump --version | head -n 2
@@ -103,7 +109,7 @@ jobs:
           python3 -m unittest scripts/test_musl_ci.py -v
           python3 -m unittest scripts/test_native_packages_ci.py -v
           python3 -m unittest scripts/test_verify_ci_artifact.py -v
-          python3 -m unittest scripts/test_verify_nurabrowser_runtime.py -v
+          python3 -m unittest scripts/test_verify_nurabrowser_runtime.py scripts/test_assemble_nurabrowser_runtime.py -v
           python3 -m unittest scripts/test_audit_nurabrowser_wpe_candidate.py -v
           python3 -m unittest scripts/test_verify_sl101_video_bundle.py -v
           python3 -m unittest scripts/test_verify_packaged_sl101_video.py -v
@@ -159,7 +165,7 @@ jobs:
           name: nurabrowser-wpe-musl-qualified-${{ github.sha }}
           run-id: ${{ inputs.browser_producer_run_id }}
           github-token: ${{ github.token }}
-          path: target/browser-producer-download
+          path: target/browser-producer-archive
 
       - name: Verify WPE runtime manifest, exact source and ELF closure
         if: ${{ github.event_name == 'workflow_dispatch' }}
@@ -168,8 +174,9 @@ jobs:
           BROWSER_MANIFEST_SHA: ${{ inputs.browser_runtime_manifest_sha256 }}
         run: |
           set -euo pipefail
-          test -s target/browser-producer-download/runtime.json
-          printf '%s  %s\n' "$BROWSER_MANIFEST_SHA" target/browser-producer-download/runtime.json | sha256sum --check --status
+          python3 scripts/nurabrowser_runtime_archive.py unpack \
+            --artifact target/browser-producer-archive --out target/browser-producer-download \
+            --manifest-sha256 "$BROWSER_MANIFEST_SHA" --source-sha "$GITHUB_SHA" --target "$TARGET"
           python3 scripts/verify_nurabrowser_runtime.py target/browser-producer-download \
             --source-sha "$GITHUB_SHA" \
             --target "$TARGET" \

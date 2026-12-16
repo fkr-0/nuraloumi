@@ -24,13 +24,39 @@ class WpeMuslProducerCiTests(unittest.TestCase):
         cls.workflow = WORKFLOW.read_text(encoding="utf-8")
         cls.builder = BUILDER.read_text(encoding="utf-8")
 
-    def test_native_producer_requires_gpu_media_contract(self):
-        # A successful video-disabled build is not a GPU-media artifact.
-        self.assertIn("-e CI_WPE_MEDIA=", self.workflow)
-        for flag in ("USE_GSTREAMER_GL", "USE_GSTREAMER", "USE_GBM", "USE_LIBDRM", "ENABLE_VIDEO"):
-            self.assertIn(f"$feature:BOOL=ON", self.builder)
-            self.assertIn(flag, self.builder)
-        self.assertIn('python3 /work/scripts/patch_wpe_egl_bootstrap.py', self.builder)
+    def test_default_and_explicit_producer_profiles(self):
+        import os
+        helper = ROOT / "scripts/wpe-producer-profile.sh"
+        def run(options, *args):
+            env = {k: v for k, v in os.environ.items()
+                   if k not in ("CI_WPE_PROFILE", "CI_WPE_MEDIA", "CI_WPE_GPU_GBM", "CI_WPE_ALLOW_NO_VIDEO_DIAGNOSTIC")}
+            env.update(options)
+            return subprocess.run(["sh", str(helper), *args], env=env,
+                                  capture_output=True, text=True, timeout=5)
+        diagnostic = {"CI_WPE_PROFILE": "browser-only", "CI_WPE_ALLOW_NO_VIDEO_DIAGNOSTIC": "1"}
+        for options, profile, media, gbm in (
+            ({}, "sl101-media", "ON", "OFF"),
+            ({"CI_WPE_PROFILE": "sl101-media"}, "sl101-media", "ON", "OFF"),
+            ({"CI_WPE_GPU_GBM": "1"}, "sl101-media", "ON", "ON"),
+            (diagnostic, "browser-only", "OFF", "OFF"),
+            ({"CI_WPE_MEDIA": "0", "CI_WPE_ALLOW_NO_VIDEO_DIAGNOSTIC": "1"}, "browser-only", "OFF", "OFF"),
+        ):
+            result = run(options, "plan")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(),
+                [f"producer_profile={profile}", f"cmake_media={media}", f"cmake_gbm={gbm}"])
+        for options in ({"CI_WPE_PROFILE": ""}, {"CI_WPE_PROFILE": "unknown"},
+                        {"CI_WPE_MEDIA": "0"}, {"CI_WPE_PROFILE": "browser-only"},
+                        {"CI_WPE_PROFILE": "sl101-media", "CI_WPE_MEDIA": "0"},
+                        dict(diagnostic, CI_WPE_GPU_GBM="1")):
+            self.assertNotEqual(run(options, "plan").returncode, 0)
+        self.assertIn("default: true", self.workflow.split("media_enabled:", 1)[1].split("allow_no_video_diagnostic:", 1)[0])
+        self.assertIn("|| inputs.media_enabled", self.workflow)
+        self.assertIn("promotion=FORBIDDEN", self.builder)
+        self.assertIn("sl101-media requires a fresh isolated /out", self.builder)
+        self.assertIn('if [ "$media" = ON ]; then', self.builder)
+        self.assertIn('if [ "$gbm" = ON ]; then', self.builder)
+        self.assertIn("producer-inventory", self.workflow)
 
     def test_webcodecs_caps_gate_runs_before_build(self):
         gate = 'python3 /work/scripts/test_webcodecs_gstreamer_dimensions.py /out/src/wpewebkit-2.54.2 --require-armv7'
@@ -164,58 +190,39 @@ class WpeMuslProducerCiTests(unittest.TestCase):
             self.builder.index("cmake --build /out/build/webkit --parallel 2"),
         )
 
-    def test_gpu_media_defaults_in_real_cmake_invocation(self):
+    def test_both_profiles_drive_real_cmake_invocation(self):
         invocation = self.builder.split("cmake -S /out/src/wpewebkit-2.54.2", 1)[1].split("\n# Fail before", 1)[0]
-        for feature, variable in (("ENABLE_VIDEO", "media_video"), ("ENABLE_WEB_AUDIO", "media_audio"),
-                                  ("USE_GSTREAMER", "media_gstreamer"), ("USE_GSTREAMER_GL", "media_gstreamer"),
-                                  ("USE_GBM", "target_gbm"), ("USE_LIBDRM", "target_libdrm")):
-            self.assertIn(f'-D{feature}="$' + variable + '"', invocation)
-        self.assertIn("no-video build requires CI_WPE_ALLOW_NO_VIDEO_DIAGNOSTIC=1", self.builder)
+        for feature in ("ENABLE_VIDEO", "ENABLE_WEB_AUDIO", "USE_GSTREAMER", "USE_GSTREAMER_GL"):
+            self.assertIn(f'-D{feature}="$media"', invocation)
+        for feature in ("USE_GBM", "USE_LIBDRM"):
+            self.assertIn(f'-D{feature}="$gbm"', invocation)
+        self.assertIn('wpe-producer-profile.sh verify-cache', self.builder)
+        self.assertIn('-Dproducer_profile="$producer_profile"', self.builder)
         self.assertIn("patch_wpe_egl_bootstrap.py", self.builder)
         self.assertIn("media_missing=gstgl_context_frame_advance", self.builder)
 
-    def test_mode_preflight_defaults_and_fail_closed(self):
+    def test_cache_gate_falsifies_wrong_or_missing_features_in_both_profiles(self):
         import os
-        gate = self.builder.split('case "${CI_WPE_RESUME-0}"', 1)[1].split("# Validate independent profile options", 1)[0]
-        gate = 'case "${CI_WPE_RESUME-0}"' + gate
-        flags = ("CI_WPE_MEDIA", "CI_WPE_GPU_GBM", "CI_WPE_RESUME", "CI_WPE_ALLOW_NO_VIDEO_DIAGNOSTIC")
+        features = ("ENABLE_VIDEO", "ENABLE_WEB_AUDIO", "USE_GSTREAMER", "USE_GSTREAMER_GL", "USE_GBM", "USE_LIBDRM")
         with tempfile.TemporaryDirectory() as tmp:
-            gate = gate.replace("/out/", tmp + "/")
-            def check(**options):
-                env = {k:v for k,v in os.environ.items() if k not in flags}
-                env.update(options)
-                return subprocess.run(["sh", "-ec", gate + '\nprintf "%s %s %s %s %s\\n" "$media_video" "$media_audio" "$media_gstreamer" "$target_gbm" "$target_libdrm"'],
-                                      env=env, capture_output=True, text=True, timeout=5)
-            self.assertEqual(check().stdout.strip(), "ON ON ON OFF OFF")
-            self.assertEqual(check(CI_WPE_GPU_GBM="1").stdout.strip(), "ON ON ON ON ON")
-            self.assertEqual(check(CI_WPE_MEDIA="0", CI_WPE_ALLOW_NO_VIDEO_DIAGNOSTIC="1").stdout.strip(), "OFF OFF OFF OFF OFF")
-            self.assertNotEqual(check(CI_WPE_MEDIA="0").returncode, 0)
-            self.assertNotEqual(check(CI_WPE_RESUME="1").returncode, 0)
-            self.assertNotEqual(check(CI_WPE_MEDIA="0", CI_WPE_ALLOW_NO_VIDEO_DIAGNOSTIC="1",
-                                      CI_WPE_GPU_GBM="1", CI_WPE_RESUME="1").returncode, 0)
-            for flag in flags:
-                for value in ("", "yes", "2"):
-                    self.assertNotEqual(check(**{flag: value}).returncode, 0, (flag, value))
-            (Path(tmp) / "build" / "webkit").mkdir(parents=True)
-            self.assertNotEqual(check().returncode, 0)
-
-    def test_gpu_cache_gate_falsifies_disabled_or_missing_features(self):
-        for features in ("ENABLE_VIDEO ENABLE_WEB_AUDIO USE_GSTREAMER USE_GSTREAMER_GL", "USE_GBM USE_LIBDRM"):
-            gate = re.search(r'(for feature in ' + features + r'; do\n.*?\n  done)', self.builder, re.S)
-            self.assertIsNotNone(gate)
-            with tempfile.TemporaryDirectory() as tmp:
-                path = Path(tmp) / "CMakeCache.txt"
-                def check(entries):
-                    path.write_text("\n".join(f"{key}:BOOL={value}" for key, value in entries.items()) + "\n")
-                    return subprocess.run(["sh", "-c", gate.group(1).replace("/out/build/webkit/CMakeCache.txt", str(path))],
-                                          capture_output=True, text=True, timeout=5)
-                good = dict.fromkeys(features.split(), "ON")
-                self.assertEqual(check(good).returncode, 0)
-                for feature in good:
-                    self.assertNotEqual(check(dict(good, **{feature: "OFF"})).returncode, 0, feature)
+            path = Path(tmp) / "CMakeCache.txt"
+            def check(profile, gbm, entries):
+                path.write_text("\n".join(f"{key}:BOOL={value}" for key, value in entries.items()) + "\n")
+                env = {k:v for k,v in os.environ.items() if k not in ("CI_WPE_MEDIA", "CI_WPE_GPU_GBM")}
+                env.update(CI_WPE_PROFILE=profile, CI_WPE_GPU_GBM=gbm, CI_WPE_ALLOW_NO_VIDEO_DIAGNOSTIC="1")
+                return subprocess.run(
+                    ["sh", str(ROOT / "scripts/wpe-producer-profile.sh"), "verify-cache", str(path)],
+                    env=env, capture_output=True, text=True, timeout=5)
+            for profile, media, gbm in (("browser-only", "OFF", "0"), ("sl101-media", "ON", "0"), ("sl101-media", "ON", "1")):
+                good = {key: ("ON" if gbm == "1" else "OFF") if key in ("USE_GBM", "USE_LIBDRM") else media for key in features}
+                self.assertEqual(check(profile, gbm, good).returncode, 0)
+                for feature in features:
+                    result = check(profile, gbm, dict(good, **{feature: "OFF" if good[feature] == "ON" else "ON"}))
+                    self.assertNotEqual(result.returncode, 0, feature)
+                    self.assertIn(feature, result.stderr)
                     missing = dict(good)
                     del missing[feature]
-                    self.assertNotEqual(check(missing).returncode, 0, feature)
+                    self.assertNotEqual(check(profile, gbm, missing).returncode, 0, feature)
 
     def test_required_gst_factories_are_probed_before_build(self):
         probe = self.builder.split("for factory in glupload glcolorconvert", 1)[1].split("\ndone", 1)[0]
@@ -241,51 +248,13 @@ class WpeMuslProducerCiTests(unittest.TestCase):
         self.assertNotIn("setup-qemu-action", job)
         self.assertNotIn("qemu-arm-static", job)
 
-    def test_media_default_and_explicit_nonpromotable_opt_out(self):
-        declaration = self.workflow.split("      media_enabled:", 1)[1].split("      allow_no_video_diagnostic:", 1)[0]
-        self.assertIn("default: true", declaration)
-        optout = self.workflow.split("      allow_no_video_diagnostic:", 1)[1].split("      gpu_gbm_enabled:", 1)[0]
-        self.assertIn("default: false", optout)
-        self.assertIn("|| inputs.media_enabled", self.workflow)
-        self.assertIn("-e CI_WPE_ALLOW_NO_VIDEO_DIAGNOSTIC=", self.workflow)
-        self.assertIn("!inputs.media_enabled && !inputs.allow_no_video_diagnostic", self.workflow)
-        self.assertIn("Media-enabled WPE requires a fresh build", self.workflow)
-        self.assertIn("media builds require a fresh isolated /out", self.builder)
-        self.assertIn("promotion=FORBIDDEN", self.builder)
-        self.assertIn("archive=nurabrowser-wpe-musl-no-video-diagnostic-only.tar", self.builder)
-        self.assertIn("archive=nurabrowser-wpe-musl-candidate.tar", self.builder)
-        self.assertIn("media_build_requested=${CI_WPE_MEDIA-1}", self.builder)
-
-    def test_opt_in_gbm_renderpath_requires_libdrm_and_fresh_candidate(self):
-        # Actual Grate hardware does not support WPE's default GLES2 texture
-        # FBO (0x8cdd). The separately qualified GBM EGLImage renderbuffer
-        # requires both upstream USE_GBM and its USE_LIBDRM dependency.
-        job = self.workflow.split("  native-armv7-musl-wpe-candidate:", 1)[1]
-        self.assertIn("      gpu_gbm_enabled:", self.workflow)
-        declaration = self.workflow.split(
-            "      gpu_gbm_enabled:", 1
-        )[1].split("      resume_run_id:", 1)[0]
-        self.assertIn("        default: false", declaration)
-        self.assertIn(
-            "-e CI_WPE_GPU_GBM=\"${{ github.event_name == 'workflow_dispatch' && inputs.gpu_gbm_enabled && '1' || '0' }}\"",
-            job,
-        )
-        self.assertIn("GPU_GBM_ENABLED:", job)
-        self.assertIn("GBM renderpath requires a fresh build", job)
-        for value in (
-            "invalid GPU GBM mode",
-            "GBM renderpath candidate requires a fresh isolated /out",
-            "target_gbm=ON",
-            "target_libdrm=ON",
-            "target_gbm=OFF",
-            "target_libdrm=OFF",
-            "-DUSE_GBM=\"$target_gbm\" -DUSE_LIBDRM=\"$target_libdrm\"",
-            "for feature in USE_GBM USE_LIBDRM",
-            "gpu_gbm_build_requested=${CI_WPE_GPU_GBM-0}",
-            'if os.environ.get("CI_WPE_GPU_GBM", "0") != "1":',
-        ):
-            self.assertIn(value, self.builder)
+    def test_media_and_gbm_are_explicit_and_fresh(self):
+        self.assertIn("sl101-media requires a fresh isolated build", self.workflow)
+        self.assertIn("sl101-media requires a fresh isolated /out", self.builder)
+        self.assertIn("SL101 media/graphics patches require sl101-media", self.builder)
         self.assertIn("device_deployment=FORBIDDEN", self.builder)
+        self.assertIn("source_profile_sha256", self.builder)
+        self.assertIn("producer_profile_sha256", self.builder)
 
     def test_build_shell_syntax_parses_without_docker(self):
         part = self.workflow.split(
