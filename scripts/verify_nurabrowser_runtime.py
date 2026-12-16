@@ -6,11 +6,13 @@ WebKit sandbox operation, dynamic dlopen coverage or real-device pixels.
 """
 
 import argparse
+from bisect import bisect_right
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
+import tempfile
 
 ROLES = {"engine", "webprocess", "networkprocess", "gpuprocess",
          "bwrap", "xdg-dbus-proxy", "loader", "library", "module",
@@ -35,24 +37,133 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
-# ELF attributes alone cannot certify the Tegra 2 register file. LLVM and
-# hand-written assembly can emit d16-d31 despite a VFPv3-D16 attribute.
-UPPER_VFP = re.compile(r"(?:^|[\s,{])d(?:1[6-9]|2[0-9]|3[01])(?=[^a-zA-Z0-9_]|$)", re.I)
-NEON_Q = re.compile(r"(?:^|[\s,{])q[0-9]+(?=[^a-zA-Z0-9_]|$)", re.I)
+# Decode only the instruction field, not addresses, symbols or comments.
+UPPER_VFP = re.compile(r"\bd(?:1[6-9]|2[0-9]|3[01])\b", re.I)
+NEON_Q = re.compile(r"\bq(?:[0-9]|1[0-5])\b", re.I)
 FORBIDDEN_OPCODE = re.compile(
-    r"\b(?:sdiv|udiv|vld[1-4]|vst[1-4]|vdup|vext|vtbl|vtbx|"
-    r"vzip|vuzp|vtrn|vrev(?:16|32|64)?|vswp|vq[a-z0-9.]+)\b", re.I
-)
+    r"(?:[su]div(?:eq|ne|cs|hs|cc|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le|al)?|"
+    r"vld[1-4]|vst[1-4]|vdup|vext|vtbl|vtbx|vzip|vuzp|vtrn|"
+    r"vrev(?:16|32|64)?|vswp|vq[a-z0-9]+)(?:\..*)?", re.I)
+ROW = re.compile(r"^\s*([0-9a-f]+):\s+((?:[0-9a-f]{2,8} +)+)\t(.*)$", re.I)
+FIXTURE_ROW = re.compile(r"^\s*([0-9a-f]+):\s+(.*)$", re.I)
+SECTION = re.compile(r"^Disassembly of section (.+):$")
+
+
+class CoverageUnknown(RuntimeError):
+    """An audit gap, not evidence of an incompatible instruction."""
+
+
+def instruction_reason(instruction):
+    fields = instruction.split('@', 1)[0].split(';', 1)[0].strip().split(None, 1)
+    if not fields:
+        return None
+    op = fields[0].lower()
+    operands = re.sub(r"<[^>]*>", "", fields[1]) if len(fields) == 2 else ""
+    if op.startswith('v') and UPPER_VFP.search(operands):
+        return 'upper VFP register d16-d31 detected'
+    if op.startswith('v') and NEON_Q.search(operands):
+        return 'NEON q-register detected'
+    if FORBIDDEN_OPCODE.fullmatch(op):
+        return 'forbidden ARM/NEON/hardware-division instruction detected'
+    return None
+
+
+def audit_decoded_isa(lines, mappings=None, executable_sizes=None):
+    """Classify streamed LLVM disassembly against section-local ARM mappings.
+
+    None is reserved for already-decoded unit fixtures. An empty map means
+    no mapping evidence. Do not equate guessed decoding of stripped bytes
+    with executable instructions. Bounded samples keep large ELFs tractable.
+    """
+    keys = ('compatible', 'incompatible', 'data', 'unknown', 'unmapped')
+    counts = dict.fromkeys(keys, 0)
+    examples = {key: [] for key in ('incompatible', 'unknown', 'unmapped', 'unmapped_suspect')}
+    unmapped_suspects = 0
+    section = None
+    covered_bytes = {}
+    def sample(key, line):
+        if len(examples[key]) < 8:
+            examples[key].append(line.strip())
+    for line in lines:
+        line = line.rstrip('\n')
+        match = SECTION.fullmatch(line)
+        if match:
+            section = match[1]
+            continue
+        row = ROW.fullmatch(line)
+        if row:
+            address, raw, insn = row.groups()
+            covered_bytes[section] = covered_bytes.get(section, 0) + len(raw.replace(' ', '')) // 2
+        elif mappings is None and (row := FIXTURE_ROW.fullmatch(line)):
+            address, insn = row.groups()
+        elif FIXTURE_ROW.fullmatch(line):
+            counts['unknown'] += 1
+            sample('unknown', line)
+            continue
+        else:
+            continue
+        insn = insn.strip()
+        data = insn.startswith(('.word', '.short', '.byte', '.long', '.quad', '.hword'))
+        unknown = not insn or insn.startswith(('<unknown>', '.')) and not data
+        reason = instruction_reason(insn) if not data and not unknown else None
+        kind = 'a' if mappings is None else None
+        if mappings is not None:
+            points = mappings.get(section, ())
+            idx = bisect_right(points, (int(address, 16), '\uffff')) - 1
+            if idx >= 0:
+                kind = points[idx][1]
+        if kind not in ('a', 't', 'd'):
+            category = 'unmapped'
+            if reason:
+                unmapped_suspects += 1
+                sample('unmapped_suspect', line)
+        elif kind == 'd' and data:
+            category = 'data'
+        elif kind == 'd' or data or unknown:
+            category = 'unknown'
+        elif reason:
+            category = 'incompatible'
+        else:
+            category = 'compatible'
+        counts[category] += 1
+        if category in examples:
+            sample(category, line)
+    gaps = {name: size - covered_bytes.get(name, 0)
+            for name, size in (executable_sizes or {}).items()
+            if size != covered_bytes.get(name, 0)}
+    return {'counts': counts, 'examples': examples, 'unmapped_suspects': unmapped_suspects,
+            'section_byte_gaps': gaps,
+            'coverage': 'UNKNOWN' if counts['unknown'] or counts['unmapped'] or gaps else 'DECODED'}
 
 
 def verify_decoded_isa(disassembly):
-    """Reject incompatible decoded ARM/Thumb instructions and register usage."""
-    require(not UPPER_VFP.search(disassembly),
-            "upper VFP register d16-d31 detected")
-    require(not NEON_Q.search(disassembly),
-            "NEON q-register detected")
-    require(not FORBIDDEN_OPCODE.search(disassembly),
-            "forbidden ARM/NEON/hardware-division instruction detected")
+    """Check decoded fixture rows; ELF inspection uses actual section mappings."""
+    report = audit_decoded_isa(disassembly.splitlines())
+    for line in report['examples']['incompatible']:
+        row = ROW.fullmatch(line)
+        fields = row[3] if row else FIXTURE_ROW.fullmatch(line)[2]
+        raise ValueError(instruction_reason(fields))
+    return report
+
+
+def executable_mappings(sections, symbols):
+    """Read section-local $a/$t/$d transitions from GNU readelf -SW/-sW."""
+    names = {}
+    sizes = {}
+    for line in sections.splitlines():
+        match = re.match(r"^\s*\[\s*(\d+)\]\s+(\S+)\s+\S+\s+[0-9a-f]+\s+[0-9a-f]+\s+([0-9a-f]+)\s+[0-9a-f]+\s+(\S+)", line, re.I)
+        if match and 'X' in match[4]:
+            names[match[1]] = match[2]
+            sizes[match[2]] = int(match[3], 16)
+    transitions = {}
+    for line in symbols.splitlines():
+        match = re.match(r"^\s*\d+:\s+([0-9a-f]+)\s+\d+\s+\S+\s+\S+\s+\S+\s+(\d+)\s+\$([atd])(?:\.\S+)?\s*$", line, re.I)
+        if match and match[2] in names:
+            address = int(match[1], 16)
+            points = transitions.setdefault(names[match[2]], {})
+            kind = match[3].lower()
+            points[address] = kind if points.get(address, kind) == kind else '?'
+    return {name: sorted(points.items()) for name, points in transitions.items()}, sizes
 
 
 def verify_dynamic_abi(dynamic, abi):
@@ -70,30 +181,60 @@ def verify_dynamic_abi(dynamic, abi):
                 "musl dependency in glibc runtime")
 
 
-def inspect_elf(path, abi):
-    """Production inspector: verify ELF target, loader and basic ISA attributes."""
+def audit_elf(path, abi):
+    """Return metadata and decoded evidence, including gaps, without executing ELF."""
     def readelf(*options):
         return subprocess.run(["readelf", *options, str(path)], check=True,
-                              capture_output=True, text=True, timeout=30).stdout
+                              capture_output=True, text=True, timeout=60).stdout
 
-    header = readelf("-h")
-    require("ELF32" in header and "ARM" in header and "hard-float ABI" in header,
-            f"non-ARMv7 hardfloat ELF: {path}")
-    attrs = readelf("-A")
-    require("Tag_ABI_VFP_args: VFP registers" in attrs and
-            "Tag_FP_arch: VFPv3-D16" in attrs and
-            not re.search(r"NEON|Advanced_SIMD", attrs, re.I), f"wrong ARM ISA: {path}")
-    program = readelf("-l")
-    if "INTERP" in program:
-        expected = "/lib/ld-musl-armhf.so.1" if abi == "musl" else "/lib/ld-linux-armhf.so.3"
-        require(expected in program, f"wrong ELF interpreter: {path}")
-    dynamic = readelf("-d")
-    require("NEEDED" in dynamic or "There is no dynamic section" in dynamic,
-            f"unreadable DT_NEEDED closure: {path}")
-    verify_dynamic_abi(dynamic, abi)
-    disassembly = subprocess.run(["llvm-objdump", "-d", str(path)], check=True,
-                                 capture_output=True, text=True, timeout=60).stdout
-    verify_decoded_isa(disassembly)
+    header = readelf('-h')
+    attrs = readelf('-A')
+    program = readelf('-lW')
+    dynamic = readelf('-dW')
+    issues, gaps = [], []
+    if not ('ELF32' in header and re.search(r'Machine:\s+ARM\b', header) and 'hard-float ABI' in header):
+        issues.append('non-ARMv7 hardfloat ELF')
+    if re.search(r'NEON|Advanced_SIMD', attrs, re.I) or re.search(r'Tag_FP_arch:\s+VFPv[34](?![-\w])', attrs):
+        issues.append('wrong ARM ISA: declared upper VFP or SIMD')
+    if 'Tag_ABI_VFP_args: VFP registers' not in attrs or 'Tag_FP_arch: VFPv3-D16' not in attrs:
+        gaps.append('ARM attributes do not establish VFPv3-D16 hardfloat')
+    expected = '/lib/ld-musl-armhf.so.1' if abi == 'musl' else '/lib/ld-linux-armhf.so.3'
+    interp = re.findall(r'Requesting program interpreter: ([^\]]+)', program)
+    if any(x != expected for x in interp) or ('INTERP' in program and not interp):
+        issues.append('wrong ELF interpreter')
+    needed = re.findall(r'Shared library: \[([^\]]+)\]', dynamic)
+    if not ('Dynamic section at offset' in dynamic or 'There is no dynamic section' in dynamic):
+        gaps.append('unreadable DT_NEEDED closure')
+    elif len(needed) != len(re.findall(r'\(NEEDED\)', dynamic)):
+        gaps.append('unreadable DT_NEEDED entry')
+    try:
+        verify_dynamic_abi(dynamic, abi)
+    except ValueError as exc:
+        issues.append(str(exc))
+    mappings, sizes = executable_mappings(readelf('-SW'), readelf('-sW'))
+    # Spool to a temporary file rather than capture the full output in RAM.
+    # The subprocess is bounded; the file and child are disposed on errors.
+    with tempfile.TemporaryFile(mode='w+t', encoding='utf-8', errors='replace') as output:
+        subprocess.run(['llvm-objdump', '-d', '--disassemble-zeroes', str(path)],
+                       check=True, stdout=output, stderr=subprocess.PIPE, timeout=600)
+        output.seek(0)
+        decoded = audit_decoded_isa(output, mappings, sizes)
+    if decoded['counts']['incompatible']:
+        issues.append('incompatible decoded instructions')
+    if decoded['coverage'] == 'UNKNOWN':
+        gaps.append('unknown/unmapped instruction coverage')
+    return {'issues': issues, 'gaps': gaps, 'needed': needed, 'decoded': decoded,
+            'mapping_symbols': sum(len(points) for points in mappings.values()),
+            'attrs': attrs.splitlines()}
+
+
+def inspect_elf(path, abi):
+    """Production contract: reject proven incompatibility; distinguish audit gaps."""
+    report = audit_elf(path, abi)
+    require(not report['issues'], f"{path}: {', '.join(report['issues'])}")
+    if report['gaps']:
+        raise CoverageUnknown(f"{path}: {', '.join(report['gaps'])}")
+    return report
 
 
 def verify(root, source_sha, target, producer_revision, inspector=inspect_elf):
@@ -174,6 +315,8 @@ def main():
     args = parser.parse_args()
     try:
         verify(args.root, args.source_sha, args.target, args.producer_revision)
+    except CoverageUnknown as exc:
+        parser.exit(2, f"BROWSER_RUNTIME=UNKNOWN: {exc}\n")
     except (ValueError, OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
         parser.exit(1, f"BROWSER_RUNTIME=FAIL: {exc}\n")
     print("BROWSER_RUNTIME=PASS (static package contract only; device qualification separate)")

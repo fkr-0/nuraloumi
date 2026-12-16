@@ -50,6 +50,28 @@ class DecodedISAGate(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "forbidden|NEON"):
                     gate.verify_decoded_isa(line)
 
+    def test_address_and_symbol_are_not_operands(self):
+        for address in ('d18', 'd20', 'd24', 'd28', 'd30'):
+            gate.verify_decoded_isa(f"  {address}: e12fff1e    \tbx\tlr\n")
+        gate.verify_decoded_isa("  8c0: eaffffff    \tb\t0xd18 <d16> @ d31\n")
+
+    def test_data_and_unknown_are_distinct(self):
+        rows = ("Disassembly of section .text:\n"
+                "  100: edd00b00    \tvldr\td16, [r0]\n"
+                "  104: ff ff ff ff \t.word\t0xffffffff\n"
+                "  108: ffffffff    \t<unknown>\n"
+                "  10c: edd00b00    \tvldr\td16, [r0]\n")
+        report = gate.audit_decoded_isa(rows.splitlines(), {'.text': [(0x100, 'a'), (0x104, 'd'), (0x108, 'a')]})
+        self.assertEqual(report['counts']['incompatible'], 2)
+        self.assertEqual(report['counts']['data'], 1)
+        self.assertEqual(report['counts']['unknown'], 1)
+        self.assertEqual(gate.audit_decoded_isa(rows.splitlines(), {})['counts']['unmapped'], 4)
+
+    def test_mapped_data_never_claims_upper_register_use(self):
+        report = gate.audit_decoded_isa(["Disassembly of section .text:", "  100: edd00b00    \tvldr\td16, [r0]"], {'.text': [(0x100, 'd')]})
+        self.assertEqual(report['counts']['incompatible'], 0)
+        self.assertEqual(report['counts']['unknown'], 1)
+
 
 class DynamicABIGate(unittest.TestCase):
     def test_musl_rejects_glibc_needed_even_without_interpreter(self):
