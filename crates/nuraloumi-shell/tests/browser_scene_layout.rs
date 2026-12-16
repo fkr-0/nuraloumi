@@ -252,8 +252,10 @@ fn shared_capabilities_keep_soie_unsupported_actions_disabled_and_unsent() {
         calls: vec![],
         recent_count: 1,
     };
-    let mut ui = BrowserUi::default();
-    ui.bookmarks_open = true;
+    let mut ui = BrowserUi {
+        bookmarks_open: true,
+        ..BrowserUi::default()
+    };
     ui.refresh(&mut rpc).unwrap();
     ui.refresh(&mut rpc).unwrap();
     assert_eq!(rpc.negotiations, 1);
