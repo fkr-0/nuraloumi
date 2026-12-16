@@ -2,7 +2,7 @@ use nuraloumi_core::{MenuAction, MenuState, DARK_THEME};
 use nuraloumi_render_cairo::{PaintNode, Rect, Viewport};
 use nuraloumi_shell::browser::{
     scene::{action_columns, browser_scene, ACTION_HEIGHT, ADDRESS_HEIGHT, TAB_HEIGHT},
-    Bookmark, BrowserRpc, BrowserUi, Tab,
+    Bookmark, BrowserCapabilities, BrowserRpc, BrowserUi, Tab,
 };
 use serde_json::{json, Value};
 
@@ -199,6 +199,149 @@ fn browser_scene_bookmark_scroll_never_moves_fixed_chrome() {
             && hit.item_id != "browser.bookmark.expand"
             && hit.item_id != "browser.bookmark.toggle")
         .all(|hit| hit.rect.y >= bottom.scroll.viewport.y));
+}
+
+struct CapFixture {
+    soie: bool,
+    negotiations: usize,
+    calls: Vec<String>,
+    recent_count: usize,
+}
+
+impl BrowserRpc for CapFixture {
+    fn capabilities(&mut self) -> Result<BrowserCapabilities, String> {
+        self.negotiations += 1;
+        if self.soie {
+            BrowserCapabilities::from_soie(&json!({
+                "backend":"soie", "protocol":1,
+                "navigation":true,"history":true,"tabs":true,
+                "bookmarks":false,"recent":false,"stop":false
+            }))
+        } else {
+            StatusRpc.capabilities()
+        }
+    }
+
+    fn request(&mut self, cmd: &str, arg: Option<&str>) -> Result<Value, String> {
+        self.calls.push(cmd.into());
+        match cmd {
+            "uri" => Ok(
+                json!({"uri":"https://example.invalid/page","is_loading":true,
+                "can_go_back":true,"can_go_forward":true}),
+            ),
+            "recent" if !self.soie => Ok(json!({"entries":["https://example.invalid/one"],
+                "count":self.recent_count})),
+            "stop" | "bookmark-toggle" | "back" if !self.soie => Ok(Value::Null),
+            _ => StatusRpc.request(cmd, arg),
+        }
+    }
+}
+
+fn custom(kind: &str) -> MenuAction {
+    MenuAction::Custom {
+        kind: kind.into(),
+        payload: String::new(),
+    }
+}
+
+#[test]
+fn shared_capabilities_keep_soie_unsupported_actions_disabled_and_unsent() {
+    let mut rpc = CapFixture {
+        soie: true,
+        negotiations: 0,
+        calls: vec![],
+        recent_count: 1,
+    };
+    let mut ui = BrowserUi::default();
+    ui.bookmarks_open = true;
+    ui.refresh(&mut rpc).unwrap();
+    ui.refresh(&mut rpc).unwrap();
+    assert_eq!(rpc.negotiations, 1);
+    assert_eq!(rpc.calls, ["uri", "tabs", "uri", "tabs"]);
+    assert!(!ui.bookmarks_open);
+    let menu = ui.menu();
+    for id in [
+        "browser.stop",
+        "browser.bookmark.toggle",
+        "browser.bookmark.expand",
+        "browser.history.expand",
+    ] {
+        assert!(!menu.item_by_id(id).unwrap().enabled, "{id}");
+    }
+    for id in [
+        "browser.go",
+        "browser.back",
+        "browser.forward",
+        "browser.tab.new",
+    ] {
+        assert!(menu.item_by_id(id).unwrap().enabled, "{id}");
+    }
+    let rendered = scene(&ui, 720.0, 420.0, 0.0);
+    for id in [
+        "browser.stop",
+        "browser.bookmark.toggle",
+        "browser.bookmark.expand",
+    ] {
+        let r = rect(&rendered, id);
+        assert_eq!(rendered.hit_test(r.x + 5.0, r.y + 5.0), None);
+    }
+    let before = rpc.calls.clone();
+    for kind in [
+        "browser.stop",
+        "browser.bookmark.toggle",
+        "browser.bookmark.open",
+        "browser.history.open",
+    ] {
+        assert!(ui.activate(custom(kind), &mut rpc).is_err());
+    }
+    assert_eq!(rpc.calls, before);
+    nuraloumi_core::validate_menu(&ui.menu()).unwrap();
+}
+
+#[test]
+fn wpe_fixture_keeps_existing_controls_and_history_snapshot_is_bounded() {
+    let mut rpc = CapFixture {
+        soie: false,
+        negotiations: 0,
+        calls: vec![],
+        recent_count: 1,
+    };
+    let mut ui = BrowserUi::default();
+    ui.refresh(&mut rpc).unwrap();
+    let menu = ui.menu();
+    for id in [
+        "browser.stop",
+        "browser.bookmark.toggle",
+        "browser.bookmark.expand",
+        "browser.history.expand",
+    ] {
+        assert!(menu.item_by_id(id).unwrap().enabled, "{id}");
+    }
+    ui.activate(custom("browser.history.open"), &mut rpc)
+        .unwrap();
+    assert_eq!(ui.recent_entries, ["https://example.invalid/one"]);
+    assert!(ui.menu().item_by_id("browser.history.0").is_some());
+    ui.refresh(&mut rpc).unwrap();
+    assert_eq!(rpc.calls.iter().filter(|cmd| *cmd == "recent").count(), 1);
+    ui.activate(custom("browser.history.hide"), &mut rpc)
+        .unwrap();
+    rpc.recent_count = 2;
+    assert!(ui
+        .activate(custom("browser.history.open"), &mut rpc)
+        .is_err());
+    assert!(!ui.recent_open);
+    assert!(ui.recent_entries.is_empty());
+    assert!(ui.menu().item_by_id("browser.history.0").is_none());
+    assert_eq!(rpc.negotiations, 1);
+}
+
+#[test]
+fn malformed_soie_capabilities_never_imply_wpe_support() {
+    assert!(BrowserCapabilities::from_soie(&json!({"backend":"soie","protocol":1})).is_err());
+    assert!(BrowserCapabilities::from_soie(&json!({"backend":"wpe","protocol":1})).is_err());
+    let ui = BrowserUi::default();
+    assert!(!ui.menu().item_by_id("browser.address").unwrap().enabled);
+    assert!(!ui.menu().item_by_id("browser.stop").unwrap().enabled);
 }
 
 struct StatusRpc;

@@ -3,7 +3,7 @@
 //! Not HTTP, TCP, D-Bus, or WebView DOM injection. Commands are allowlisted
 //! and the Unix peer is authenticated using kernel SO_PEERCRED.
 
-use super::BrowserRpc;
+use super::{BrowserCapabilities, BrowserRpc};
 use serde_json::{json, Value};
 use std::{
     env, fs,
@@ -234,6 +234,14 @@ impl NativeBrowser {
 }
 
 impl BrowserRpc for NativeBrowser {
+    fn capabilities(&mut self) -> Result<BrowserCapabilities, String> {
+        match self.backend {
+            // WPE has no capability command. Use its retained command contract.
+            Backend::Wpe => Ok(BrowserCapabilities::legacy("WPE")),
+            Backend::Soie => BrowserCapabilities::from_soie(&self.request("capabilities", None)?),
+        }
+    }
+
     fn request(&mut self, command: &str, argument: Option<&str>) -> Result<Value, String> {
         if !Self::command_allowed(command, argument)
             || (command == "capabilities" && self.backend == Backend::Wpe)
@@ -325,13 +333,13 @@ mod tests {
             let value: Value = serde_json::from_slice(&frame[..length]).unwrap();
             assert_eq!(value["command"], "capabilities");
             stream
-                .write_all(b"{\"ok\":true,\"result\":{\"backend\":\"soie\"}}\n")
+                .write_all(b"{\"ok\":true,\"result\":{\"backend\":\"soie\",\"protocol\":1,\"navigation\":true,\"history\":true,\"tabs\":true,\"stop\":false,\"bookmarks\":false,\"recent\":false}}\n")
                 .unwrap();
         });
-        assert_eq!(
-            client.request("capabilities", None).unwrap()["backend"],
-            "soie"
-        );
+        let capabilities = client.capabilities().unwrap();
+        assert_eq!(capabilities.backend, "Soie");
+        assert!(capabilities.navigation && capabilities.history && capabilities.tabs);
+        assert!(!capabilities.stop && !capabilities.bookmarks && !capabilities.recent);
         worker.join().unwrap();
         fs::remove_file(socket).unwrap();
         fs::remove_dir(dir).unwrap();
@@ -353,6 +361,10 @@ mod tests {
                 .unwrap();
         });
         let mut client = NativeBrowser::at_runtime_dir(&dir).unwrap();
+        assert_eq!(
+            client.capabilities().unwrap(),
+            BrowserCapabilities::legacy("WPE")
+        );
         let value = client.request("tabs", None).unwrap();
         assert_eq!(value["active"], 0);
         assert!(client.request("execute", None).is_err());
