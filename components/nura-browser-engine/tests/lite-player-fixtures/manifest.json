@@ -1,0 +1,30 @@
+[
+  {
+    "file": "live.html",
+    "page": "https://www.tagesschau.de/multimedia/livestreams/index.html",
+    "body_sha256": "046f4f76cbe44d5856dc48ddc200b9899f26ec83ba8943720b8726a914415910",
+    "captured_utc": "2026-12-11T01:01:03.810901+00:00",
+    "expected": "https://tagesschau-live.ard-mcdn.de/tagesschau/live/hls/de/master.m3u8"
+  },
+  {
+    "file": "tagesthemen.html",
+    "page": "https://www.tagesschau.de/tagesthemen/tt-13028.html",
+    "body_sha256": "0cb4e1cb869ef4146d817fbb7748b7c480a058bd5bcd05a17a8c1b4282100862",
+    "captured_utc": "2026-12-11T01:01:03.970386+00:00",
+    "expected": "https://adaptive.tagesschau.de/i/video/2026/1210/TV-20261210-2300-3400,.webs.h264.mp4,.webl.h264.mp4,.webxl.h264.mp4,.webxxl.h264.mp4,.webm.h264.mp4,.csmil/master.m3u8"
+  },
+  {
+    "file": "tagesschau20.html",
+    "page": "https://www.tagesschau.de/tagesschau_20_uhr/ts-82490.html",
+    "body_sha256": "1c5945f2109baaa6c59acce43351ef8dbc7b905802f3fb1e5c507fe6cd609097",
+    "captured_utc": "2026-12-11T01:01:04.297672+00:00",
+    "expected": "https://adaptive.tagesschau.de/i/video/2026/1210/TV-20261210-2022-0800,.webs.h264.mp4,.webl.h264.mp4,.webxl.h264.mp4,.webxxl.h264.mp4,.webm.h264.mp4,.csmil/master.m3u8"
+  },
+  {
+    "file": "tagesschau.html",
+    "page": "https://www.tagesschau.de/tagesschau/ts-82544.html",
+    "body_sha256": "df8fcb2656a21e867a010837de080ded5a4b8851c254f9def8f89935c24646a2",
+    "captured_utc": "2026-12-11T01:01:04.472895+00:00",
+    "expected": "https://adaptive.tagesschau.de/i/video/2026/1211/TV-20261211-0020-0300,.webs.h264.mp4,.webl.h264.mp4,.webxl.h264.mp4,.webxxl.h264.mp4,.webm.h264.mp4,.csmil/master.m3u8"
+  }
+]

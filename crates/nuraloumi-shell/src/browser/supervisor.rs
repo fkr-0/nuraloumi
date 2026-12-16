@@ -1,20 +1,30 @@
-//! Crash-safe engine lifecycle, independent of UI integration.
+//! Owned engine lifecycle and bounded, identity-preserving teardown.
+#[cfg(test)]
 use serde::{Deserialize, Serialize};
-use std::{fs, path::Path};
+#[cfg(test)]
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Stdio,
+};
 use std::{
     io,
-    os::unix::process::CommandExt,
-    path::PathBuf,
-    process::{Child, Command, Stdio},
+    os::unix::process::{CommandExt, ExitStatusExt},
+    process::{Child, Command},
     thread,
     time::{Duration, Instant},
 };
 
+// Retained for the existing standalone fixture suite, not a second runtime.
+#[cfg(test)]
+#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
     pub tabs: Vec<String>,
     pub active: usize,
 }
+#[cfg(test)]
+#[allow(dead_code)]
 impl Session {
     fn validate(&self) -> io::Result<()> {
         if self.tabs.is_empty()
@@ -83,6 +93,8 @@ impl Session {
     }
 }
 
+#[cfg(test)]
+#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
     Stopped,
@@ -92,10 +104,167 @@ pub enum State {
     Failed(String),
 }
 
+/// Owns only a child created here, in a new process group. Never adopt an
+/// existing engine or signal a group after reaping its leader. Helpers which
+/// leave this group are not confirmed owned by this guard.
+pub struct OwnedEngine {
+    child: Option<Child>,
+    terminal: Option<String>,
+    stop_timeout: Duration,
+}
+
+impl OwnedEngine {
+    pub fn spawn(command: &mut Command) -> io::Result<Self> {
+        let child = command.process_group(0).spawn()?;
+        Ok(Self {
+            child: Some(child),
+            terminal: None,
+            stop_timeout: Duration::from_secs(2),
+        })
+    }
+
+    /// The still-owned, unreaped child identity, not a discovered process.
+    /// This module is also imported by the standalone lifecycle test binary.
+    #[allow(dead_code)]
+    pub(crate) fn child_pid(&self) -> Option<u32> {
+        self.child.as_ref().map(Child::id)
+    }
+
+    // WNOWAIT preserves the leader's PID until all group signals have been
+    // sent. Child::try_wait alone would reap it before we can clean up helpers.
+    fn exited(child: &Child) -> io::Result<Option<String>> {
+        loop {
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let result = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    child.id() as libc::id_t,
+                    &mut info,
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                )
+            };
+            if result == 0 {
+                if unsafe { info.si_pid() } == 0 {
+                    return Ok(None);
+                }
+                let status = unsafe { info.si_status() };
+                let detail = match info.si_code {
+                    libc::CLD_EXITED => format!("exit code {status}"),
+                    libc::CLD_KILLED | libc::CLD_DUMPED => format!("signal {status}"),
+                    _ => format!("wait status {status}"),
+                };
+                return Ok(Some(format!("NuraBrowser engine exited ({detail})")));
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+    }
+
+    /// Non-restarting status monitor. A terminal result is sticky even if the
+    /// control socket subsequently returns unrelated or stale responses.
+    pub fn poll_terminal(&mut self) -> Option<String> {
+        if self.terminal.is_none() {
+            if let Some(child) = self.child.as_ref() {
+                match Self::exited(child) {
+                    Ok(None) => {}
+                    Ok(Some(message)) => self.terminal = Some(message),
+                    Err(error) => {
+                        self.terminal = Some(format!("Cannot inspect NuraBrowser engine: {error}"))
+                    }
+                }
+            }
+        }
+        if self.terminal.is_some() {
+            if let Err(error) = self.stop() {
+                eprintln!("NuraBrowser owned engine cleanup: {error}");
+            }
+        }
+        self.terminal.clone()
+    }
+
+    fn signal_group(child: &Child, signal: libc::c_int) -> io::Result<()> {
+        // The unreaped, exclusively held group leader pins the numeric ID.
+        // Confirm that it is still our waitable child before every signal.
+        Self::exited(child)?;
+        if unsafe { libc::kill(-(child.id() as libc::pid_t), signal) } == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::ESRCH) {
+            Ok(())
+        } else {
+            Err(error)
+        }
+    }
+
+    /// Graceful group termination followed by a bounded escalation. Reap the
+    /// leader only after the final group signal; never perform a PID sweep.
+    pub fn stop(&mut self) -> io::Result<()> {
+        let Some(child) = self.child.as_mut() else {
+            return Ok(());
+        };
+        // If another reaper consumed our child, ownership can no longer be
+        // established. Do not send a signal in that case.
+        let already_exited = Self::exited(child)?.is_some();
+        Self::signal_group(child, libc::SIGTERM)?;
+        let started = Instant::now();
+        // Keep the normal-close grace period from activation's old direct
+        // child guard; use a shorter grace when only helpers may remain.
+        let grace = (self.stop_timeout / 2).min(if already_exited {
+            Duration::from_millis(100)
+        } else {
+            Duration::from_secs(1)
+        });
+        while started.elapsed() < grace {
+            thread::sleep(Duration::from_millis(5).min(grace.saturating_sub(started.elapsed())));
+        }
+        Self::signal_group(child, libc::SIGKILL)?;
+        loop {
+            if let Some(status) = child.try_wait()? {
+                if self.terminal.is_none() {
+                    let detail = status.signal().map_or_else(
+                        || {
+                            status.code().map_or_else(
+                                || "unknown exit status".to_owned(),
+                                |code| format!("exit code {code}"),
+                            )
+                        },
+                        |signal| format!("signal {signal}"),
+                    );
+                    self.terminal = Some(format!("NuraBrowser engine exited ({detail})"));
+                }
+                self.child = None;
+                return Ok(());
+            }
+            if started.elapsed() >= self.stop_timeout {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "owned engine not reaped",
+                ));
+            }
+            thread::sleep(
+                Duration::from_millis(5).min(self.stop_timeout.saturating_sub(started.elapsed())),
+            );
+        }
+    }
+}
+
+impl Drop for OwnedEngine {
+    fn drop(&mut self) {
+        if let Err(error) = self.stop() {
+            eprintln!("NuraBrowser owned engine cleanup: {error}");
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(dead_code)]
 pub struct Supervisor {
     binary: PathBuf,
     args: Vec<String>,
-    child: Option<Child>,
+    child: Option<OwnedEngine>,
     state: State,
     started: Instant,
     next_attempt: Instant,
@@ -105,6 +274,8 @@ pub struct Supervisor {
     stop_timeout: Duration,
     retry_delay: Duration,
 }
+#[cfg(test)]
+#[allow(dead_code)]
 impl Supervisor {
     pub fn new(binary: PathBuf, args: Vec<String>) -> Self {
         let now = Instant::now();
@@ -148,9 +319,10 @@ impl Supervisor {
         cmd.args(&self.args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .process_group(0);
-        self.child = Some(cmd.spawn()?);
+            .stderr(Stdio::null());
+        let mut child = OwnedEngine::spawn(&mut cmd)?;
+        child.stop_timeout = self.stop_timeout;
+        self.child = Some(child);
         self.started = Instant::now();
         self.state = State::Starting;
         Ok(())
@@ -167,19 +339,14 @@ impl Supervisor {
         let Some(child) = self.child.as_mut() else {
             return;
         };
-        match child.try_wait() {
-            Ok(Some(status)) => self.fail(format!("engine exited: {status}")),
-            Err(e) => self.fail(format!("wait failed: {e}")),
-            Ok(None) if matches!(self.state, State::Starting) && ready() => {
-                self.state = State::Ready
-            }
-            Ok(None)
-                if matches!(self.state, State::Starting)
-                    && self.started.elapsed() >= self.startup_timeout =>
-            {
-                self.fail("startup readiness timeout".into())
-            }
-            Ok(None) => (),
+        if let Some(message) = child.poll_terminal() {
+            self.fail(message);
+        } else if matches!(self.state, State::Starting) && ready() {
+            self.state = State::Ready;
+        } else if matches!(self.state, State::Starting)
+            && self.started.elapsed() >= self.startup_timeout
+        {
+            self.fail("startup readiness timeout".into());
         }
     }
     fn fail(&mut self, reason: String) {
@@ -194,26 +361,9 @@ impl Supervisor {
     }
     fn stop_child(&mut self) {
         if let Some(mut child) = self.child.take() {
-            let group = -(child.id() as i32);
-            unsafe {
-                libc::kill(group, libc::SIGTERM);
+            if let Err(error) = child.stop() {
+                eprintln!("NuraBrowser owned engine cleanup: {error}");
             }
-            let deadline = Instant::now() + self.stop_timeout;
-            while Instant::now() < deadline {
-                if child.try_wait().ok().flatten().is_some() {
-                    // The leader may exit before WebProcess helpers: sweep
-                    // its dedicated group even after leader reaping.
-                    unsafe {
-                        libc::kill(group, libc::SIGKILL);
-                    }
-                    return;
-                }
-                thread::sleep(Duration::from_millis(10));
-            }
-            unsafe {
-                libc::kill(group, libc::SIGKILL);
-            }
-            let _ = child.wait();
         }
     }
     pub fn stop(&mut self) {
@@ -221,6 +371,7 @@ impl Supervisor {
         self.state = State::Stopped;
     }
 }
+#[cfg(test)]
 impl Drop for Supervisor {
     fn drop(&mut self) {
         self.stop();

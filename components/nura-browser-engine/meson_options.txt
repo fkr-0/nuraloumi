@@ -1,2 +1,8 @@
 option('armhf_qualification', type: 'boolean', value: false,
        description: 'Fail unless the toolchain is cross-building ARMv7 hard-float VFPv3-D16 (without NEON)')
+
+option('lite_player_fixtures', type: 'feature', value: 'auto',
+       description: 'Register desktop WPE 2.54.2 GI lite-player fixtures when available; enabled requires the runtime')
+
+option('producer_profile', type: 'combo', choices: ['system', 'browser-only', 'sl101-media'], value: 'system',
+       description: 'Explicit producer policy; generic system builds preserve upstream defaults')

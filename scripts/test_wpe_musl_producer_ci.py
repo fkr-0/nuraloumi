@@ -3,6 +3,7 @@
 from pathlib import Path
 import hashlib
 import io
+import re
 import shutil
 import subprocess
 import tarfile
@@ -22,6 +23,115 @@ class WpeMuslProducerCiTests(unittest.TestCase):
     def setUpClass(cls):
         cls.workflow = WORKFLOW.read_text(encoding="utf-8")
         cls.builder = BUILDER.read_text(encoding="utf-8")
+
+    def test_default_and_explicit_producer_profiles(self):
+        import os
+        helper = ROOT / "scripts/wpe-producer-profile.sh"
+        def run(options, *args):
+            env = {k: v for k, v in os.environ.items()
+                   if k not in ("CI_WPE_PROFILE", "CI_WPE_MEDIA", "CI_WPE_GPU_GBM")}
+            env.update(options)
+            return subprocess.run(["sh", str(helper), *args], env=env,
+                                  capture_output=True, text=True, timeout=5)
+        for profile, value in (("browser-only", "OFF"), ("sl101-media", "ON")):
+            options = {"CI_WPE_PROFILE": profile}
+            result = run(options, "plan")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(),
+                [f"producer_profile={profile}", f"cmake_media={value}", f"cmake_gbm={value}"])
+        self.assertEqual(run({}, "plan").stdout, run({"CI_WPE_PROFILE": "browser-only"}, "plan").stdout)
+        for options in ({"CI_WPE_PROFILE": ""}, {"CI_WPE_PROFILE": "unknown"},
+                        {"CI_WPE_MEDIA": "1"}, {"CI_WPE_GPU_GBM": "1"},
+                        {"CI_WPE_PROFILE": "sl101-media", "CI_WPE_MEDIA": "0"},
+                        {"CI_WPE_PROFILE": "browser-only", "CI_WPE_GPU_GBM": "1"}):
+            self.assertNotEqual(run(options, "plan").returncode, 0)
+        self.assertIn("default: browser-only", self.workflow)
+        self.assertIn("inputs.producer_profile || 'browser-only'", self.workflow)
+        self.assertIn("sl101-media requires a fresh isolated /out", self.builder)
+        self.assertIn('if [ "$media" = ON ]; then', self.builder)
+        self.assertIn('if [ "$gbm" = ON ]; then', self.builder)
+        self.assertIn("producer-inventory", self.workflow)
+
+    def test_tegra2_baseline_jit_and_source_patches(self):
+        self.assertIn('-DENABLE_JIT="$target_jit" -DENABLE_DFG_JIT=OFF', self.builder)
+        self.assertIn("-mcpu=cortex-a9 -mfpu=vfpv3-d16", self.builder)
+        self.assertIn('ENABLE_JIT:BOOL=$target_jit', self.builder)
+        self.assertIn("grep -Fx 'ENABLE_DFG_JIT:BOOL=OFF'", self.builder)
+        lane_a = self.builder.index("python3 /work/scripts/patch_wpe_egl_bootstrap.py")
+        apply = self.builder.index("sh /work/scripts/wpe-source-profile.sh apply")
+        self.assertLess(lane_a, apply)
+        self.assertNotIn("*.patch", self.builder)
+        self.assertIn('profile_sha256=$profile_sha256', self.builder)
+        self.assertIn('cmp /out/SOURCE-PROFILE.txt /out/SOURCE-PROFILE.applied', self.builder)
+        self.assertIn('SOURCE-PROFILE.txt', self.workflow)
+        patch = ROOT / "patches/wpewebkit-2.54.2/0003-jsc-reenable-armv7-baseline-jit.patch"
+        self.assertNotIn("jitEnabledByDefault()", patch.read_text())
+
+    def test_profile_matrix_and_fail_closed(self):
+        import itertools
+        import os
+        names = ("CI_WPE_DEPTH_PATCH", "CI_WPE_LIVE_PATCH", "CI_WPE_BASELINE_JIT")
+        patches = sorted((ROOT / "patches/wpewebkit-2.54.2").glob("000[123]-*.patch"))
+        self.assertEqual(len(patches), 3)
+        diagnostic = ROOT / "patches/wpewebkit-2.54.2/0004-texturemapper-repaint-discriminator.patch"
+        diag_line = "patch=" + diagnostic.name + " " + hashlib.sha256(diagnostic.read_bytes()).hexdigest()
+        def plan(options, root=ROOT):
+            env = {k:v for k,v in os.environ.items() if k not in names}
+            env.update(options)
+            return subprocess.run(
+                ["sh", str(ROOT / "scripts/wpe-source-profile.sh"), "plan", str(root)],
+                env=env, capture_output=True, text=True, timeout=5,
+            )
+        self.assertEqual(plan({}).stdout, plan(dict(zip(names, "100"))).stdout)
+        profiles = set()
+        for bits in itertools.product("01", repeat=3):
+            result = plan(dict(zip(names, bits)))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            expected = [
+                "patch=" + p.name + " " + hashlib.sha256(p.read_bytes()).hexdigest()
+                for p, bit in zip(patches, bits) if bit == "1"
+            ]
+            self.assertEqual([x for x in result.stdout.splitlines() if x.startswith("patch=")], expected + [diag_line])
+            self.assertIn("cmake_jit=" + ("ON" if bits[2] == "1" else "OFF"), result.stdout)
+            self.assertIn("runtime_jit_default=OFF", result.stdout)
+            profiles.add(result.stdout)
+        self.assertEqual(len(profiles), 8)
+        for name in names:
+            self.assertNotEqual(plan({name: "yes"}).returncode, 0)
+            self.assertNotEqual(plan({name: ""}).returncode, 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dest = root / "patches/wpewebkit-2.54.2"
+            dest.mkdir(parents=True)
+            shutil.copyfile(patches[0], dest / patches[0].name)
+            shutil.copyfile(diagnostic, dest / diagnostic.name)
+            (dest / "9999-unselected.patch").write_text("not a real patch")
+            self.assertEqual(plan({}, root).stdout, plan({}).stdout)
+            self.assertNotEqual(plan({names[2]: "1"}, root).returncode, 0)
+
+    def test_media_followup_profile_requires_presentation_and_preserves_defaults(self):
+        import os
+        flags = ("CI_WPE_DEPTH_PATCH", "CI_WPE_LIVE_PATCH", "CI_WPE_BASELINE_JIT",
+                 "CI_WPE_PRESENTATION_TRACE", "CI_WPE_MEDIA_FOLLOWUP_TRACE")
+        def plan(presentation, followup):
+            env = {k: v for k, v in os.environ.items() if k not in flags}
+            env.update(dict(zip(flags, ("1", "0", "0", presentation, followup))))
+            return subprocess.run(["sh", str(ROOT / "scripts/wpe-source-profile.sh"),
+                                   "plan", str(ROOT)], env=env, capture_output=True, text=True)
+        for presentation, followup, expected in (("0", "0", [1, 4]),
+                                                  ("1", "0", [1, 4, 5, 8]),
+                                                  ("1", "1", [1, 4, 5, 6, 7, 8])):
+            result = plan(presentation, followup)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            actual = [int(line[6:10]) for line in result.stdout.splitlines()
+                      if line.startswith("patch=")]
+            self.assertEqual(actual, expected)
+        for presentation, followup in (("0", "1"), ("1", "invalid"), ("1", "")):
+            self.assertNotEqual(plan(presentation, followup).returncode, 0)
+        self.assertIn("inputs.media_followup_trace", self.workflow)
+        self.assertIn("-e CI_WPE_MEDIA_FOLLOWUP_TRACE=", self.workflow)
+        self.assertIn("ea286221f96f08ad70f18733188b713f753814a44da21ee7e3abe3cdfc01e7d7",
+                      plan("1", "1").stdout)
 
     def test_build_is_bounded_and_preserves_failure_status(self):
         for part in (
@@ -63,6 +173,48 @@ class WpeMuslProducerCiTests(unittest.TestCase):
             self.builder.index("cmake --build /out/build/webkit --parallel 2"),
         )
 
+    def test_both_profiles_drive_real_cmake_invocation(self):
+        invocation = self.builder.split("cmake -S /out/src/wpewebkit-2.54.2", 1)[1].split("\n# Fail before", 1)[0]
+        for feature in ("ENABLE_VIDEO", "ENABLE_WEB_AUDIO", "USE_GSTREAMER", "USE_GSTREAMER_GL"):
+            self.assertIn(f'-D{feature}="$media"', invocation)
+        for feature in ("USE_GBM", "USE_LIBDRM"):
+            self.assertIn(f'-D{feature}="$gbm"', invocation)
+        self.assertIn('wpe-producer-profile.sh verify-cache', self.builder)
+        self.assertIn('-Dproducer_profile="$producer_profile"', self.builder)
+        self.assertIn("patch_wpe_egl_bootstrap.py", self.builder)
+        self.assertIn("media_missing=gstgl_context_frame_advance", self.builder)
+
+    def test_cache_gate_falsifies_wrong_or_missing_features_in_both_profiles(self):
+        import os
+        features = ("ENABLE_VIDEO", "ENABLE_WEB_AUDIO", "USE_GSTREAMER", "USE_GSTREAMER_GL", "USE_GBM", "USE_LIBDRM")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "CMakeCache.txt"
+            def check(profile, entries):
+                path.write_text("\n".join(f"{key}:BOOL={value}" for key, value in entries.items()) + "\n")
+                env = {k:v for k,v in os.environ.items() if k not in ("CI_WPE_MEDIA", "CI_WPE_GPU_GBM")}
+                env["CI_WPE_PROFILE"] = profile
+                return subprocess.run(
+                    ["sh", str(ROOT / "scripts/wpe-producer-profile.sh"), "verify-cache", str(path)],
+                    env=env, capture_output=True, text=True, timeout=5)
+            for profile, good_value, bad_value in (("browser-only", "OFF", "ON"), ("sl101-media", "ON", "OFF")):
+                good = dict.fromkeys(features, good_value)
+                self.assertEqual(check(profile, good).returncode, 0)
+                for feature in features:
+                    result = check(profile, dict(good, **{feature: bad_value}))
+                    self.assertNotEqual(result.returncode, 0, feature)
+                    self.assertIn(feature, result.stderr)
+                    missing = dict(good)
+                    del missing[feature]
+                    self.assertNotEqual(check(profile, missing).returncode, 0, feature)
+
+    def test_required_gst_factories_are_probed_before_build(self):
+        probe = self.builder.split("for factory in glupload glcolorconvert", 1)[1].split("\ndone", 1)[0]
+        self.assertIn("gst-inspect-1.0", probe)
+        self.assertIn("exit 2", probe)
+        self.assertLess(self.builder.index("missing GStreamer factory"), self.builder.index("cmake --build /out/build/webkit"))
+        archive_line = next(line for line in self.builder.splitlines() if line.startswith("tar -C /out -cf /out/nurabrowser-wpe-musl-candidate.tar"))
+        self.assertIn("GSTREAMER-VERSION.txt GSTREAMER-FACTORIES.txt", archive_line)
+
     def test_timeout_interval_is_accepted_by_coreutils(self):
         result = subprocess.run(
             ["timeout", "--signal=TERM", "--kill-after=120s", "270m", "true"],
@@ -79,53 +231,13 @@ class WpeMuslProducerCiTests(unittest.TestCase):
         self.assertNotIn("setup-qemu-action", job)
         self.assertNotIn("qemu-arm-static", job)
 
-    def test_opt_in_media_candidate_is_fresh_and_never_the_default(self):
-        # A source-only CI_WPE_MEDIA gate is inert unless the hosted producer
-        # forwards it. Normal pull requests retain the previous no-video build.
-        self.assertIn("      media_enabled:", self.workflow)
-        self.assertIn("        default: false", self.workflow.split(
-            "      media_enabled:", 1)[1].split("      resume_run_id:", 1)[0])
-        self.assertIn(
-            "-e CI_WPE_MEDIA=\"${{ github.event_name == 'workflow_dispatch' && inputs.media_enabled && '1' || '0' }}\"",
-            self.workflow,
-        )
-        self.assertIn("MEDIA_ENABLED:", self.workflow)
-        self.assertIn("Media-enabled WPE requires a fresh build", self.workflow)
-        self.assertIn("media builds require a fresh isolated /out", self.builder)
-        self.assertIn("media_video=ON", self.builder)
-        self.assertIn("media_gstreamer=ON", self.builder)
-        self.assertIn("media_video=OFF", self.builder)
-
-    def test_opt_in_gbm_renderpath_requires_libdrm_and_fresh_candidate(self):
-        # Actual Grate hardware does not support WPE's default GLES2 texture
-        # FBO (0x8cdd). The separately qualified GBM EGLImage renderbuffer
-        # requires both upstream USE_GBM and its USE_LIBDRM dependency.
-        job = self.workflow.split("  native-armv7-musl-wpe-candidate:", 1)[1]
-        self.assertIn("      gpu_gbm_enabled:", self.workflow)
-        declaration = self.workflow.split(
-            "      gpu_gbm_enabled:", 1
-        )[1].split("      resume_run_id:", 1)[0]
-        self.assertIn("        default: false", declaration)
-        self.assertIn(
-            "-e CI_WPE_GPU_GBM=\"${{ github.event_name == 'workflow_dispatch' && inputs.gpu_gbm_enabled && '1' || '0' }}\"",
-            job,
-        )
-        self.assertIn("GPU_GBM_ENABLED:", job)
-        self.assertIn("GBM renderpath requires a fresh build", job)
-        for value in (
-            "invalid GPU GBM mode",
-            "GBM renderpath candidate requires a fresh isolated /out",
-            "target_gbm=ON",
-            "target_libdrm=ON",
-            "target_gbm=OFF",
-            "target_libdrm=OFF",
-            "-DUSE_GBM=\"$target_gbm\" -DUSE_LIBDRM=\"$target_libdrm\"",
-            "for feature in USE_GBM USE_LIBDRM",
-            "gpu_gbm_build_requested=${CI_WPE_GPU_GBM:-0}",
-            'if os.environ.get("CI_WPE_GPU_GBM", "0") != "1":',
-        ):
-            self.assertIn(value, self.builder)
+    def test_media_and_gbm_are_explicit_and_fresh(self):
+        self.assertIn("sl101-media requires a fresh isolated build", self.workflow)
+        self.assertIn("sl101-media requires a fresh isolated /out", self.builder)
+        self.assertIn("SL101 media/graphics patches require sl101-media", self.builder)
         self.assertIn("device_deployment=FORBIDDEN", self.builder)
+        self.assertIn("source_profile_sha256", self.builder)
+        self.assertIn("producer_profile_sha256", self.builder)
 
     def test_build_shell_syntax_parses_without_docker(self):
         part = self.workflow.split(

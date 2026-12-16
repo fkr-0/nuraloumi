@@ -1,0 +1,60 @@
+=== downstream ===
+valid window: PASS
+single first notification: PASS
+sliding refresh: PASS
+failed refresh revokes window: FAIL
+negative start: PASS
+empty window: PASS
+not seekable: PASS
+wrong format: FAIL
+finite query: PASS
+same pipeline reload rejects old result: FAIL
+stale completion cannot clear new pending: FAIL
+new generation publishes its own range: FAIL
+cancel rejects queued callback: FAIL
+teardown rejects queued callback: FAIL
+live to finite rejects in-flight result: FAIL
+MSE excludes in-flight result: FAIL
+MediaStream excludes in-flight result: FAIL
+EOS excludes in-flight result: FAIL
+weak owner destruction: PASS
+pending coalescing: PASS
+before preroll no query: PASS
+disabled getter does not queue: PASS
+MSE getter does not queue: PASS
+VOD getter does not queue: PASS
+finite getter clears prior live window: PASS
+error excludes in-flight result: FAIL
+one-second throttle: PASS
+negative malformed duration fails closed: PASS
+16/28 passed
+=== guarded-experiment ===
+valid window: PASS
+single first notification: PASS
+sliding refresh: PASS
+failed refresh revokes window: PASS
+negative start: PASS
+empty window: PASS
+not seekable: PASS
+wrong format: PASS
+finite query: PASS
+same pipeline reload rejects old result: PASS
+stale completion cannot clear new pending: PASS
+new generation publishes its own range: PASS
+cancel rejects queued callback: PASS
+teardown rejects queued callback: PASS
+live to finite rejects in-flight result: PASS
+MSE excludes in-flight result: PASS
+MediaStream excludes in-flight result: PASS
+EOS excludes in-flight result: PASS
+weak owner destruction: PASS
+pending coalescing: PASS
+before preroll no query: PASS
+disabled getter does not queue: PASS
+MSE getter does not queue: PASS
+VOD getter does not queue: PASS
+finite getter clears prior live window: PASS
+error excludes in-flight result: PASS
+one-second throttle: PASS
+negative malformed duration fails closed: PASS
+28/28 passed

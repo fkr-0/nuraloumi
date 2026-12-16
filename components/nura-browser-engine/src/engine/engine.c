@@ -8,12 +8,16 @@
 #include <nurabrowser/contract.h>
 #include <wpe/wpe-platform.h>
 
+#include "lite-player.h"
+#include "../navigation/startup.h"
+
 #include <errno.h>
+#include <json-glib/json-glib.h>
+#include <math.h>
 #include <glib-unix.h>
 #include <glib/gstdio.h>
 #include <signal.h>
 #include <stdlib.h>
-#include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -24,8 +28,6 @@ typedef struct {
     gboolean nav_attached;
     gboolean control_started;
     gboolean require_load_completion;
-    gboolean load_finished;
-    gboolean load_failed;
     guint sigint_source;
     guint sigterm_source;
     guint timer_source;
@@ -51,6 +53,29 @@ static void on_load_changed(WebKitWebView *view, WebKitLoadEvent stage,
 static gboolean
 configure_webcodecs_compatibility(WebKitWebView *view, GError **error)
 {
+#ifndef NURA_PRODUCER_PROFILE
+#define NURA_PRODUCER_PROFILE "system"
+#endif
+    /* The distro SDK may contain video even for the browser-only engine.
+     * Disable media elements/MSE before loading a page. An explicitly
+     * selected media-capable producer leaves ordinary WebKit settings alone;
+     * this does not assert codec, GL, or physical presentation availability. */
+    if (g_strcmp0(NURA_PRODUCER_PROFILE, "browser-only") == 0) {
+        WebKitSettings *settings = webkit_web_view_get_settings(view);
+        if (!settings) {
+            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                                "WPE browser-only settings unavailable");
+            return FALSE;
+        }
+        webkit_settings_set_enable_media(settings, FALSE);
+        webkit_settings_set_enable_mediasource(settings, FALSE);
+        if (webkit_settings_get_enable_media(settings) ||
+            webkit_settings_get_enable_mediasource(settings)) {
+            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                                "WPE browser-only media policy not applied");
+            return FALSE;
+        }
+    }
     const char *disable_video = g_getenv("NURA_DISABLE_WEB_CODECS_VIDEO");
     if (!disable_video || g_strcmp0(disable_video, "0") == 0)
         return TRUE;
@@ -83,7 +108,28 @@ configure_webcodecs_compatibility(WebKitWebView *view, GError **error)
  * page text, resource name or error message is ever serialized. The numeric
  * frame counter deliberately remains null when the browser lacks its API. */
 static const char media_probe_script[] =
-    "(() => { const v=document.querySelector('video');"
+    "(() => { const selected=()=>document.querySelector('video.nura-lite-media.nura-lite-active')||document.querySelector('video');const v=selected();"
+    "if(!window.__nuraC2State){"
+    "const t={seq:0,events:[],bound:new WeakSet(),seen:new WeakSet(),"
+    "lastVideo:null,lastState:null};window.__nuraC2State=t;"
+    "const types=['play','pause','seeking','seeked','playing','waiting',"
+    "'stalled','canplay','loadedmetadata','error','ended'];"
+    "t.record=(x,kind)=>{"
+    "t.events.push([++t.seq,kind,Math.round(performance.now()),"
+    "Number.isFinite(x.currentTime)?x.currentTime:null,!!x.paused,"
+    "x.readyState,!!x.seeking]);if(t.events.length>12)t.events.shift()};"
+    "t.accept=(x,kind,e)=>{if(x!==selected()||"
+    "t.seen.has(e))return;t.seen.add(e);t.record(x,kind)};"
+    "types.forEach((name,index)=>document.addEventListener(name,e=>"
+    "t.accept(e.target,index+1,e),true));"
+    "t.bind=x=>{if(t.bound.has(x))return;t.bound.add(x);"
+    "types.forEach((name,index)=>x.addEventListener(name,e=>"
+    "t.accept(x,index+1,e)))};"
+    "t.sample=x=>{if(!x){t.lastVideo=null;t.lastState=null;return;}"
+    "t.bind(x);const key=[!!x.paused,x.readyState,!!x.seeking].join(',');"
+    "if(t.lastVideo!==x||t.lastState!==key){"
+    "t.lastVideo=x;t.lastState=key;t.record(x,12)}}}"
+    "window.__nuraC2State.sample(v);"
     "const m=typeof MediaSource !== 'undefined';"
     "const codec='video/mp4; codecs=\"avc1.42E01E, mp4a.40.2\"';"
     "const h=v ? v.canPlayType('application/vnd.apple.mpegurl') : '';"
@@ -110,6 +156,13 @@ static const char media_probe_script[] =
     "playingEvent:!!(v && v.__nuraC2.playing),"
     "currentTime:v ? v.currentTime : null,"
     "presentedFrames:f ? f.totalVideoFrames : null,"
+    "totalVideoFrames:f ? f.totalVideoFrames : null,"
+    "stateEventsDropped:window.__nuraC2State.seq-window.__nuraC2State.events.length,"
+    "stateEvents:window.__nuraC2State.events,"
+    "droppedVideoFrames:f ? f.droppedVideoFrames : null,"
+    "seeking:!!(v && v.seeking),seekableRanges:v ? v.seekable.length : 0,"
+    "seekableStart:v && v.seekable.length ? v.seekable.start(0) : null,"
+    "seekableEnd:v && v.seekable.length ? v.seekable.end(v.seekable.length-1) : null,"
     "bufferedRanges:b,playing:!!(v && !v.paused && !v.ended),"
     "paused:v ? v.paused : null,muted:v ? v.muted : null,"
     "volume:v ? v.volume : null,duration:v ? v.duration : null,"
@@ -117,9 +170,116 @@ static const char media_probe_script[] =
     "audioTrackCount:v && v.audioTracks ? v.audioTracks.length : null,"
     "audioDecodedBytes:v && Number.isFinite(v.webkitAudioDecodedByteCount) ? v.webkitAudioDecodedByteCount : null,"
     "bufferedAhead:v && b ? v.buffered.end(b-1)-v.currentTime : null,"
+    "liteVideo:!!(v && v.classList.contains('nura-lite-media') && v.parentElement && v.parentElement.classList.contains('nura-lite-player')),"
     "iframeCount:document.querySelectorAll('iframe').length,"
     "audioCount:document.querySelectorAll('audio').length})"
     "})()";
+
+/* Only numeric/boolean/null fields from the explicit schema may enter logs.
+ * Re-serialize the parsed object rather than logging the raw JS string. */
+static char *
+sanitize_media_probe_json(const char *json)
+{
+    static const char * const booleans[] = {
+        "mse", "mseH264Aac", "nativeHls", "networkError", "mediaError",
+        "playRejected", "stalled", "playingEvent", "playing", "seeking",
+        "h264aac", "paused", "muted", "liteVideo"
+    };
+    static const char * const numbers[] = {
+        "videoCount", "monotonicMs", "readyState", "networkState",
+        "currentTime", "presentedFrames", "totalVideoFrames", "droppedVideoFrames",
+        "stateEventsDropped",
+        "seekableRanges", "seekableStart", "seekableEnd", "bufferedRanges",
+        "volume", "duration", "videoWidth", "videoHeight", "audioTrackCount",
+        "audioDecodedBytes", "bufferedAhead", "iframeCount", "audioCount"
+    };
+    if (!json || strlen(json) >= 4096)
+        return NULL;
+    g_autoptr(JsonParser) parser = json_parser_new();
+    if (!json_parser_load_from_data(parser, json, -1, NULL))
+        return NULL;
+    JsonNode *root = json_parser_get_root(parser);
+    if (!root || !JSON_NODE_HOLDS_OBJECT(root))
+        return NULL;
+    JsonObject *object = json_node_get_object(root);
+    if (json_object_get_size(object) != G_N_ELEMENTS(booleans) + G_N_ELEMENTS(numbers) + 1)
+        return NULL;
+    for (guint i = 0; i < G_N_ELEMENTS(booleans); i++) {
+        JsonNode *node = json_object_get_member(object, booleans[i]);
+        if (!node || (!JSON_NODE_HOLDS_NULL(node) &&
+            (!JSON_NODE_HOLDS_VALUE(node) || json_node_get_value_type(node) != G_TYPE_BOOLEAN)))
+            return NULL;
+    }
+    for (guint i = 0; i < G_N_ELEMENTS(numbers); i++) {
+        JsonNode *node = json_object_get_member(object, numbers[i]);
+        if (!node)
+            return NULL;
+        if (JSON_NODE_HOLDS_NULL(node))
+            continue;
+        if (!JSON_NODE_HOLDS_VALUE(node))
+            return NULL;
+        GType type = json_node_get_value_type(node);
+        if (type != G_TYPE_INT64 && type != G_TYPE_DOUBLE)
+            return NULL;
+        if (!isfinite(json_node_get_double(node)))
+            return NULL;
+    }
+    /* State event tuple: sequence, kind (1..11 = DOM event, 12 = sampled state), monotonic milliseconds,
+     * media seconds (or null), paused, readyState, seeking. Replay the last
+     * twelve events every poll; consumers deduplicate by document/sequence.
+     * The cumulative eviction counter identifies gaps. Never log page text. */
+    JsonNode *events_node = json_object_get_member(object, "stateEvents");
+    if (!events_node || !JSON_NODE_HOLDS_ARRAY(events_node))
+        return NULL;
+    JsonArray *events = json_node_get_array(events_node);
+    if (json_array_get_length(events) > 12)
+        return NULL;
+    JsonNode *evicted = json_object_get_member(object, "stateEventsDropped");
+    if (!JSON_NODE_HOLDS_VALUE(evicted) ||
+        json_node_get_value_type(evicted) != G_TYPE_INT64)
+        return NULL;
+    gint64 previous = json_node_get_int(evicted);
+    if (previous < 0 || previous > G_GINT64_CONSTANT(9007199254740980))
+        return NULL;
+    gint64 previous_time = -1;
+    for (guint i = 0; i < json_array_get_length(events); i++) {
+        JsonNode *entry = json_array_get_element(events, i);
+        if (!JSON_NODE_HOLDS_ARRAY(entry))
+            return NULL;
+        JsonArray *tuple = json_node_get_array(entry);
+        if (json_array_get_length(tuple) != 7)
+            return NULL;
+        for (guint j = 0; j < 7; j++) {
+            JsonNode *field = json_array_get_element(tuple, j);
+            if (j == 3 && JSON_NODE_HOLDS_NULL(field))
+                continue;
+            if (!JSON_NODE_HOLDS_VALUE(field))
+                return NULL;
+            GType type = json_node_get_value_type(field);
+            if (j == 4 || j == 6) {
+                if (type != G_TYPE_BOOLEAN)
+                    return NULL;
+            } else if (j == 3) {
+                if ((type != G_TYPE_INT64 && type != G_TYPE_DOUBLE) ||
+                    !isfinite(json_node_get_double(field)) ||
+                    json_node_get_double(field) < 0)
+                    return NULL;
+            } else if (type != G_TYPE_INT64) {
+                return NULL;
+            }
+        }
+        gint64 seq = json_array_get_int_element(tuple, 0);
+        gint64 kind = json_array_get_int_element(tuple, 1);
+        gint64 stamp = json_array_get_int_element(tuple, 2);
+        gint64 ready = json_array_get_int_element(tuple, 5);
+        if (seq != previous + 1 || kind < 1 || kind > 12 ||
+            stamp < 0 || stamp < previous_time || ready < 0 || ready > 4)
+            return NULL;
+        previous = seq;
+        previous_time = stamp;
+    }
+    return json_to_string(root, FALSE);
+}
 
 static void
 on_media_probe_result(GObject *source, GAsyncResult *result, gpointer user_data)
@@ -134,11 +294,9 @@ on_media_probe_result(GObject *source, GAsyncResult *result, gpointer user_data)
         return;
     }
     g_autofree char *json = jsc_value_to_string(value);
-    /* The script returns a finite, fixed-schema JSON record. Refuse oversized
-     * or multiline output even if the page monkey-patched an API. */
-    if (json && strlen(json) < 1024 && !strchr(json, '\n') &&
-        json[0] == '{')
-        g_message("NURA_MEDIA_C2 %s", json);
+    g_autofree char *safe_json = sanitize_media_probe_json(json);
+    if (safe_json)
+        g_message("NURA_MEDIA_C2 %s", safe_json);
     else
         g_message("NURA_MEDIA_C2 {\"probeError\":true}");
     g_object_unref(value);
@@ -153,7 +311,7 @@ poll_media_probe(gpointer user_data)
         return G_SOURCE_CONTINUE;
     g_object_set_data(G_OBJECT(engine->context.view), "nura-media-c2-pending", GINT_TO_POINTER(1));
     webkit_web_view_evaluate_javascript(engine->context.view,
-        media_probe_script, -1, NULL, NULL, NULL,
+        media_probe_script, -1, "nura-media-c2", NULL, NULL,
         on_media_probe_result, NULL);
     return G_SOURCE_CONTINUE;
 }
@@ -223,6 +381,7 @@ activate_webkit_tab(WebKitWebView *old, WebKitWebView *next,
                              G_CALLBACK(on_display_disconnected), engine);
     }
     if (!g_object_get_data(G_OBJECT(next), "nura-engine-signals")) {
+        nura_install_lite_player(next);
         g_signal_connect(next, "web-process-terminated",
                          G_CALLBACK(on_web_process_terminated), engine);
         g_signal_connect(next, "load-failed", G_CALLBACK(on_load_failed), engine);
@@ -241,8 +400,9 @@ on_wpe_closed(WPEView *view, gpointer user_data)
         return; /* Hidden tabs cannot poison the active tab status. */
     /* A closed view before the headless CI deadline is not a successful
      * stability test, even if a load-finished event arrived earlier. */
-    request_stop(engine, engine->require_load_completion ? EXIT_FAILURE
-                                                         : EXIT_SUCCESS);
+    request_stop(engine, (engine->require_load_completion ||
+                          !nurabrowser_nav_initial_load_succeeded(&engine->context))
+                         ? EXIT_FAILURE : EXIT_SUCCESS);
 }
 
 static void
@@ -251,6 +411,7 @@ on_web_process_terminated(WebKitWebView *view,
                           gpointer user_data)
 {
     NuraBrowserEngine *engine = user_data;
+    nurabrowser_nav_view_terminated(&engine->context, view);
     if (view != engine->context.view)
         return;
     const char *detail = "unexpected termination";
@@ -279,7 +440,6 @@ on_load_failed(WebKitWebView *view, WebKitLoadEvent stage,
     NuraBrowserEngine *engine = user_data;
     if (view != engine->context.view)
         return FALSE;
-    engine->load_failed = TRUE;
     /* Avoid error->message: some transport errors embed the full URI. */
     g_warning("NuraBrowser: navigation load failed at stage %d (domain=%s, code=%d)",
               (int)stage, error ? g_quark_to_string(error->domain) : "unknown",
@@ -295,19 +455,8 @@ on_load_changed(WebKitWebView *view, WebKitLoadEvent stage, gpointer user_data)
     NuraBrowserEngine *engine = user_data;
     if (view != engine->context.view)
         return;
-    /* Each navigation attempt owns its own failure/result state. A failed
-     * earlier load must not poison a later successful headless qualification.
-     * Conversely load-failed is scoped to the in-flight navigation. */
-    if (stage == WEBKIT_LOAD_STARTED) {
-        engine->load_finished = FALSE;
-        engine->load_failed = FALSE;
-    }
-    if (stage == WEBKIT_LOAD_FINISHED) {
-        engine->load_finished = TRUE;
-        /* Do not log the URI: page URLs may contain credentials or secrets. */
-        g_message("NuraBrowser: WebKit load-finished (failed=%s)",
-                  engine->load_failed ? "yes" : "no");
-    }
+    if (stage == WEBKIT_LOAD_STARTED)
+        g_message("NuraBrowser: WebKit load-started");
 }
 
 static void
@@ -324,8 +473,9 @@ on_sigint(gpointer user_data)
 {
     NuraBrowserEngine *engine = user_data;
     engine->sigint_source = 0;
-    request_stop(engine, engine->require_load_completion ? EXIT_FAILURE
-                                                         : EXIT_SUCCESS);
+    request_stop(engine, (engine->require_load_completion ||
+                          !nurabrowser_nav_initial_load_succeeded(&engine->context))
+                         ? EXIT_FAILURE : EXIT_SUCCESS);
     return G_SOURCE_REMOVE;
 }
 
@@ -334,8 +484,9 @@ on_sigterm(gpointer user_data)
 {
     NuraBrowserEngine *engine = user_data;
     engine->sigterm_source = 0;
-    request_stop(engine, engine->require_load_completion ? EXIT_FAILURE
-                                                         : EXIT_SUCCESS);
+    request_stop(engine, (engine->require_load_completion ||
+                          !nurabrowser_nav_initial_load_succeeded(&engine->context))
+                         ? EXIT_FAILURE : EXIT_SUCCESS);
     return G_SOURCE_REMOVE;
 }
 
@@ -344,10 +495,8 @@ on_ci_timeout(gpointer user_data)
 {
     NuraBrowserEngine *engine = user_data;
     engine->timer_source = 0;
-    if (!engine->load_finished || engine->load_failed) {
-        g_warning("NuraBrowser: headless CI deadline failed (load-finished=%s, load-failed=%s)",
-                  engine->load_finished ? "yes" : "no",
-                  engine->load_failed ? "yes" : "no");
+    if (!nurabrowser_nav_active_load_succeeded(&engine->context)) {
+        g_warning("NuraBrowser: headless CI deadline failed (active navigation not successful)");
         request_stop(engine, EXIT_FAILURE);
     } else {
         g_message("NuraBrowser: headless CI PASS (load-finished, no load failure, deadline reached)");
@@ -495,18 +644,28 @@ nurabrowser_engine_run(const NuraBrowserOptions *options)
         }
     }
 
+    g_message("NuraBrowser: startup phase=view-construction");
     engine.context.loop = g_main_loop_new(NULL, FALSE);
+    engine.sigint_source = g_unix_signal_add(SIGINT, on_sigint, &engine);
+    engine.sigterm_source = g_unix_signal_add(SIGTERM, on_sigterm, &engine);
+    if (options->exit_after_ms)
+        engine.timer_source = g_timeout_add(options->exit_after_ms,
+                                            on_ci_timeout, &engine);
     engine.context.view = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW,
                                                        NULL));
     if (!engine.context.view) {
         g_printerr("nura-browser: WebKitWebView construction failed\n");
         goto done;
     }
+
+    if (engine.stopping)
+        goto done;
     if (!configure_webcodecs_compatibility(engine.context.view, &error)) {
         g_printerr("nura-browser: media compatibility: %s\n", error->message);
         goto done;
     }
 
+    nura_install_lite_player(engine.context.view);
     engine.wpe_view = webkit_web_view_get_wpe_view(engine.context.view);
     if (!engine.wpe_view) {
         g_printerr("nura-browser: WPEPlatform view unavailable (verify WPE 2.54+ build)\n");
@@ -530,32 +689,32 @@ nurabrowser_engine_run(const NuraBrowserOptions *options)
     g_object_set_data(G_OBJECT(engine.context.view),
                       "nura-engine-signals", GINT_TO_POINTER(1));
 
-    nurabrowser_nav_attach(&engine.context);
+    g_message("NuraBrowser: startup phase=navigation");
+    nurabrowser_nav_attach_initial(&engine.context,
+        options->url_explicit || options->no_control ? options->url : NULL);
     engine.nav_attached = TRUE;
     nurabrowser_nav_set_activate_view(&engine.context, activate_webkit_tab, &engine);
+    if (engine.stopping)
+        goto done;
 
     if (!options->no_control) {
+        g_message("NuraBrowser: startup phase=control-start");
         if (!nurabrowser_control_start(&engine.context, socket_path, &error)) {
             g_printerr("nura-browser: control startup failed: %s\n",
                        error ? error->message : "unknown error");
             goto done;
         }
         engine.control_started = TRUE;
+        g_message("NuraBrowser: startup phase=ipc-listening");
     }
 
-    engine.sigint_source = g_unix_signal_add(SIGINT, on_sigint, &engine);
-    engine.sigterm_source = g_unix_signal_add(SIGTERM, on_sigterm, &engine);
-    if (options->exit_after_ms)
-        engine.timer_source = g_timeout_add(options->exit_after_ms,
-                                            on_ci_timeout, &engine);
-
-    /* Opt-in diagnostic only: fixed-schema metadata, never exposed via control IPC. */
+    /* Explicitly opt-in, independent from WebCodecs and composition. */
     if (g_strcmp0(g_getenv("NURABROWSER_HLS_PROBE_C2"), "1") == 0)
         engine.media_probe_source = g_timeout_add_seconds(1, poll_media_probe, &engine);
 
     g_message("NuraBrowser: starting WPEPlatform '%s' (control %s)",
               options->platform, options->no_control ? "off" : "on");
-    webkit_web_view_load_uri(engine.context.view, options->url);
+    g_message("NuraBrowser: startup phase=main-loop");
     if (!engine.stopping)
         g_main_loop_run(engine.context.loop);
     if (!engine.stopping)

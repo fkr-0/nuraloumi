@@ -1,0 +1,83 @@
+Nura SL101 (Tegra20, Mesa Grate): fall back to a depth-only attachment when the
+driver cannot complete a colour + packed DEPTH24_STENCIL8 render target, instead
+of rendering every frame black. Probed once per process; drivers that support the
+packed format keep the original behaviour. Stencil clipping is lost on fallback.
+
+--- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
++++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
+@@ -39,6 +39,7 @@
+ #include <WebCore/Settings.h>
+ #include <WebCore/ShareableBitmap.h>
+ #include <array>
++#include <optional>
+ #include <fcntl.h>
+ #include <unistd.h>
+ #include <wtf/SafeStrerror.h>
+@@ -177,6 +178,48 @@
+ }
+ 
+ #if PLATFORM(GTK) || ENABLE(WPE_PLATFORM)
++// Some GLES2 drivers (for example Mesa "Grate" on NVIDIA Tegra20) report
++// GL_FRAMEBUFFER_UNSUPPORTED for a colour target combined with a packed
++// DEPTH24_STENCIL8 renderbuffer, which leaves every frame black. Probe that
++// combination once with a small framebuffer on the current context and fall
++// back to a depth-only attachment when it is incomplete. Stencil-based
++// clipping on this target is then unavailable; drivers that support the packed
++// format keep the original behaviour.
++static bool packedDepthStencilRenderTargetSupported()
++{
++    static std::optional<bool> supported;
++    if (supported)
++        return *supported;
++
++    GLint previousFramebuffer = 0;
++    GLint previousRenderbuffer = 0;
++    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previousFramebuffer);
++    glGetIntegerv(GL_RENDERBUFFER_BINDING, &previousRenderbuffer);
++
++    GLuint framebuffer = 0;
++    std::array<GLuint, 2> renderbuffers { 0, 0 };
++    glGenFramebuffers(1, &framebuffer);
++    glGenRenderbuffers(static_cast<GLsizei>(renderbuffers.size()), renderbuffers.data());
++    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
++    glBindRenderbuffer(GL_RENDERBUFFER, renderbuffers[0]);
++    glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, 16, 16);
++    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, renderbuffers[0]);
++    glBindRenderbuffer(GL_RENDERBUFFER, renderbuffers[1]);
++    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8_OES, 16, 16);
++    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, renderbuffers[1]);
++    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, renderbuffers[1]);
++    supported = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
++
++    glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(previousFramebuffer));
++    glBindRenderbuffer(GL_RENDERBUFFER, static_cast<GLuint>(previousRenderbuffer));
++    glDeleteRenderbuffers(static_cast<GLsizei>(renderbuffers.size()), renderbuffers.data());
++    glDeleteFramebuffers(1, &framebuffer);
++
++    if (!*supported)
++        WTFLogAlways("AcceleratedSurface: packed depth/stencil render target is incomplete on this driver; using a depth-only attachment (no stencil clipping)");
++    return *supported;
++}
++
+ WTF_MAKE_TZONE_ALLOCATED_IMPL(AcceleratedSurface::RenderTargetShareableBuffer);
+ 
+ AcceleratedSurface::RenderTargetShareableBuffer::RenderTargetShareableBuffer(AcceleratedSurface& surface, const IntSize& size)
+@@ -190,10 +233,14 @@
+ 
+     glGenRenderbuffers(1, &m_depthStencilBuffer);
+     glBindRenderbuffer(GL_RENDERBUFFER, m_depthStencilBuffer);
+-    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8_OES, size.width(), size.height());
+-
+-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, m_depthStencilBuffer);
+-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, m_depthStencilBuffer);
++    if (packedDepthStencilRenderTargetSupported()) {
++        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8_OES, size.width(), size.height());
++        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, m_depthStencilBuffer);
++        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, m_depthStencilBuffer);
++    } else {
++        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, size.width(), size.height());
++        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, m_depthStencilBuffer);
++    }
+ }
+ 
+ AcceleratedSurface::RenderTargetShareableBuffer::~RenderTargetShareableBuffer()

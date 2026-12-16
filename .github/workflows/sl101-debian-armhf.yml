@@ -42,6 +42,11 @@ on:
       - scripts/test_native_packages_ci.py
       - scripts/verify_nurabrowser_runtime.py
       - scripts/test_verify_nurabrowser_runtime.py
+      - scripts/assemble_nurabrowser_runtime.py
+      - scripts/test_assemble_nurabrowser_runtime.py
+      - scripts/nurabrowser_runtime_archive.py
+      - scripts/admit_nurabrowser_qualification.py
+      - scripts/ci-admit-nurabrowser-qualification.sh
       - scripts/verify-ci-artifact.py
       - scripts/test_verify_ci_artifact.py
       - packaging/debian/**
@@ -93,7 +98,7 @@ jobs:
           dpkg --add-architecture armhf
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends \
-            ca-certificates curl git python3 pkgconf file make gcc g++ \
+            ca-certificates curl git python3 python3-yaml pkgconf file make gcc g++ \
             gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf llvm \
             libc6-dev-armhf-cross \
             libcairo2-dev:armhf libwayland-dev:armhf libxkbcommon-dev:armhf
@@ -126,7 +131,7 @@ jobs:
           python3 -m unittest scripts/test_debian_armhf_ci.py -v
           python3 -m unittest scripts/test_native_packages_ci.py -v
           python3 -m unittest scripts/test_verify_ci_artifact.py -v
-          python3 -m unittest scripts/test_verify_nurabrowser_runtime.py -v
+          python3 -m unittest scripts/test_verify_nurabrowser_runtime.py scripts/test_assemble_nurabrowser_runtime.py -v
           python3 -m unittest scripts/test_verify_sl101_video_bundle.py -v
 
       - name: Cross-compile every release binary on GitHub infrastructure
@@ -182,7 +187,7 @@ jobs:
           name: nurabrowser-armhf-qualified-${{ github.sha }}
           run-id: ${{ inputs.browser_producer_run_id }}
           github-token: ${{ github.token }}
-          path: target/browser-producer-download
+          path: target/browser-producer-archive
 
       - name: Verify ARMHF/glibc WPE runtime manifest and ELF closure
         if: ${{ github.event_name == 'workflow_dispatch' }}
@@ -191,8 +196,9 @@ jobs:
           BROWSER_MANIFEST_SHA: ${{ inputs.browser_runtime_manifest_sha256 }}
         run: |
           set -euo pipefail
-          test -s target/browser-producer-download/runtime.json
-          printf '%s  %s\n' "$BROWSER_MANIFEST_SHA" target/browser-producer-download/runtime.json | sha256sum --check --status
+          python3 scripts/nurabrowser_runtime_archive.py unpack \
+            --artifact target/browser-producer-archive --out target/browser-producer-download \
+            --manifest-sha256 "$BROWSER_MANIFEST_SHA" --source-sha "$GITHUB_SHA" --target "$TARGET"
           python3 scripts/verify_nurabrowser_runtime.py target/browser-producer-download \
             --source-sha "$GITHUB_SHA" \
             --target "$TARGET" \
@@ -384,6 +390,11 @@ jobs:
           export NURALOUMI_VIDEO_BUNDLE_DIR="$PWD/target/verified-gpu-video"
           cargo xtask package --target "$TARGET" --out target/gha-artifact/nuraloumi-gpu-glibc-ci
           cargo xtask package-check --dir target/gha-artifact/nuraloumi-gpu-glibc-ci
+          python3 scripts/verify_packaged_sl101_video.py target/gha-artifact/nuraloumi-gpu-glibc-ci.tar \
+            --source-sha "$GITHUB_SHA" \
+            --expected-version "$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')" \
+            --producer-revision "$NURALOUMI_VIDEO_PRODUCER_REVISION" \
+            --target "$TARGET"
           test "$(find target/gha-artifact/nuraloumi-gpu-glibc-ci/bin -name nuraloumi-player -type f | wc -l)" -eq 1
           test "$(find target/gha-artifact/nuraloumi-gpu-glibc-ci/bin -name nuraloumi-playerd -type f | wc -l)" -eq 1
           test -f target/gha-artifact/nuraloumi-gpu-glibc-ci/lib/nuraloumi/video/provenance.json

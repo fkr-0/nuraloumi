@@ -1,8 +1,8 @@
 //! NuraLoumi-owned native browser chrome model.
 //!
 //! All rendering is performed by NuraLoumi's Cairo/wl_shm renderer. WPE
-//! WebKit is a separate, same-UID native engine: it never draws the toolbar
-//! and never accepts page-controlled JavaScript for chrome actions.
+//! and Soie are independent native engines using the shared BrowserRpc
+//! contract; neither draws this toolbar or handles its chrome actions.
 
 mod activation;
 pub mod scene;
@@ -21,6 +21,79 @@ const MAX_ADDRESS: usize = 4096;
 
 pub trait BrowserRpc {
     fn request(&mut self, command: &str, argument: Option<&str>) -> Result<Value, String>;
+
+    /// Legacy in-process fixtures implement the WPE command contract.
+    /// Native transports must explicitly select their capability source.
+    fn capabilities(&mut self) -> Result<BrowserCapabilities, String> {
+        Ok(BrowserCapabilities::legacy("WPE-compatible fixture"))
+    }
+}
+
+/// Shared chrome capabilities, not a claim about page-level web compatibility.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BrowserCapabilities {
+    backend: &'static str,
+    navigation: bool,
+    history: bool,
+    tabs: bool,
+    bookmarks: bool,
+    recent: bool,
+    stop: bool,
+}
+
+impl BrowserCapabilities {
+    pub(crate) fn legacy(backend: &'static str) -> Self {
+        Self {
+            backend,
+            navigation: true,
+            history: true,
+            tabs: true,
+            bookmarks: true,
+            recent: true,
+            stop: true,
+        }
+    }
+
+    /// Missing or malformed flags never imply WPE support.
+    pub fn from_soie(value: &Value) -> Result<Self, String> {
+        if value.get("backend").and_then(Value::as_str) != Some("soie")
+            || value.get("protocol").and_then(Value::as_u64) != Some(1)
+        {
+            return Err("Unsupported Soie capability protocol".into());
+        }
+        let flag = |name| {
+            value
+                .get(name)
+                .and_then(Value::as_bool)
+                .ok_or_else(|| format!("Missing or invalid Soie capability: {name}"))
+        };
+        Ok(Self {
+            backend: "Soie",
+            navigation: flag("navigation")?,
+            history: flag("history")?,
+            tabs: flag("tabs")?,
+            bookmarks: flag("bookmarks")?,
+            recent: flag("recent")?,
+            stop: flag("stop")?,
+        })
+    }
+
+    fn supports(self, kind: &str) -> bool {
+        match kind {
+            "browser.address" | "browser.go" | "browser.reload" => self.navigation,
+            "browser.back" | "browser.forward" => self.history,
+            "browser.stop" => self.stop,
+            "browser.tab.new" | "browser.tab.select" | "browser.tab.close" => self.tabs,
+            "browser.bookmark.toggle" | "browser.bookmark.open" | "browser.bookmark.page" => {
+                self.bookmarks
+            }
+            "browser.bookmark.goto" => self.bookmarks && self.navigation,
+            "browser.history.open" => self.recent,
+            "browser.history.goto" => self.recent && self.navigation,
+            "browser.bookmark.hide" | "browser.history.hide" => true,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -72,6 +145,9 @@ pub struct BookmarksStatus {
 pub struct BrowserUi {
     pub page: PageStatus,
     pub tabs: TabsStatus,
+    pub capabilities: Option<BrowserCapabilities>,
+    pub recent_open: bool,
+    pub recent_entries: Vec<String>,
     pub bookmarks: BookmarksStatus,
     pub bookmark_page: usize,
     pub bookmarks_open: bool,
@@ -84,6 +160,9 @@ impl Default for BrowserUi {
     fn default() -> Self {
         Self {
             page: PageStatus::default(),
+            capabilities: None,
+            recent_open: false,
+            recent_entries: Vec::new(),
             tabs: TabsStatus {
                 tabs: vec![Tab::default()],
                 active: 0,
@@ -93,7 +172,7 @@ impl Default for BrowserUi {
             bookmarks_open: false,
             editing_address: false,
             address: String::new(),
-            status: "WPE browser engine not connected".into(),
+            status: "Browser engine not connected".into(),
         }
     }
 }
@@ -125,6 +204,9 @@ impl BrowserUi {
     /// A fully offline fixture for tests, UI sketches and recovery desktops.
     pub fn fixture() -> Self {
         Self {
+            capabilities: Some(BrowserCapabilities::legacy("WPE-compatible fixture")),
+            recent_open: false,
+            recent_entries: Vec::new(),
             page: PageStatus {
                 uri: "https://example.org/welcome".into(),
                 title: "Welcome to NuraLoumi".into(),
@@ -170,16 +252,32 @@ impl BrowserUi {
     }
 
     pub fn refresh(&mut self, rpc: &mut impl BrowserRpc) -> Result<(), String> {
-        let page: PageStatus = serde_json::from_value(rpc.request("uri", None)?)
-            .map_err(|_| "Malformed WebKit page status".to_owned())?;
+        // One negotiation per chrome connection, never per repaint.
+        let caps = match self.capabilities {
+            Some(caps) => caps,
+            None => rpc.capabilities()?,
+        };
+        let raw_page = rpc.request("uri", None)?;
+        let failed = raw_page.get("load_status").and_then(Value::as_str) == Some("failed");
+        let page: PageStatus = serde_json::from_value(raw_page)
+            .map_err(|_| "Malformed browser page status".to_owned())?;
         let tabs: TabsStatus = serde_json::from_value(rpc.request("tabs", None)?)
-            .map_err(|_| "Malformed WebKit tabs status".to_owned())?;
+            .map_err(|_| "Malformed browser tabs status".to_owned())?;
         if tabs.tabs.is_empty() || tabs.tabs.len() > MAX_TABS || tabs.active >= tabs.tabs.len() {
-            return Err("Invalid WebKit tab count or active tab index".into());
+            return Err("Invalid browser tab count or active tab index".into());
         }
         // Hidden bookmark rows cannot affect the visible chrome. Avoid one
         // bounded IPC round trip and JSON decode on every loading/idle poll;
         // opening or paging the list always refreshes it before display.
+        if !caps.recent {
+            self.recent_open = false;
+            self.recent_entries.clear();
+        }
+        if !caps.bookmarks {
+            self.bookmarks_open = false;
+            self.bookmark_page = 0;
+            self.bookmarks = BookmarksStatus::default();
+        }
         if self.bookmarks_open {
             let page_number = self.bookmark_page.min(7);
             let bookmarks: BookmarksStatus =
@@ -198,11 +296,23 @@ impl BrowserUi {
         }
         self.page = page;
         self.tabs = tabs;
-        self.status.clear();
+        self.capabilities = Some(caps);
+        self.status = if failed {
+            "Page load failed — retry or edit address".into()
+        } else {
+            String::new()
+        };
         Ok(())
     }
 
+    fn supports(&self, kind: &str) -> bool {
+        self.capabilities.is_some_and(|caps| caps.supports(kind))
+    }
+
     pub fn focus_address(&mut self) {
+        if !self.supports("browser.address") {
+            return;
+        }
         self.editing_address = true;
         self.address = self.page.uri.clone();
     }
@@ -238,7 +348,13 @@ impl BrowserUi {
     }
 
     pub fn submit_address(&mut self, rpc: &mut impl BrowserRpc) -> Result<(), String> {
+        if !self.supports("browser.go") {
+            return Err("Navigation unavailable for this browser backend".into());
+        }
         let entered = self.address.trim();
+        if entered.is_empty() {
+            return Err("Enter an HTTP(S) address".into());
+        }
         let candidate = if entered.starts_with("http://") || entered.starts_with("https://") {
             entered.to_owned()
         } else {
@@ -252,6 +368,7 @@ impl BrowserUi {
         }
         self.command(rpc, "open", Some(&candidate))?;
         self.editing_address = false;
+        self.address = self.page.uri.clone();
         Ok(())
     }
 
@@ -263,12 +380,17 @@ impl BrowserUi {
         let MenuAction::Custom { kind, payload } = action else {
             return Ok(());
         };
+        if !self.supports(&kind) {
+            let message = "Action unavailable for this browser backend".to_owned();
+            self.status = message.clone();
+            return Err(message);
+        }
         let result = match kind.as_str() {
             "browser.address" => {
                 self.focus_address();
                 Ok(())
             }
-            "browser.go" => return self.submit_address(rpc),
+            "browser.go" => self.submit_address(rpc),
             "browser.back" => self.command(rpc, "back", None),
             "browser.forward" => self.command(rpc, "forward", None),
             "browser.reload" => self.command(rpc, "reload", None),
@@ -290,7 +412,48 @@ impl BrowserUi {
                 self.bookmarks_open = false;
                 Ok(())
             }
-            "browser.bookmark.goto" => self.command(rpc, "open", Some(&payload)),
+            "browser.bookmark.goto" | "browser.history.goto" => {
+                self.command(rpc, "open", Some(&payload))
+            }
+            "browser.history.open" => {
+                // A fresh bounded snapshot on demand, not another idle RPC.
+                self.recent_open = false;
+                self.recent_entries.clear();
+                let result = rpc.request("recent", None).and_then(|value| {
+                    let entries: Vec<String> = serde_json::from_value(
+                        value
+                            .get("entries")
+                            .cloned()
+                            .ok_or("Missing recent entries")?,
+                    )
+                    .map_err(|_| "Malformed recent entries".to_owned())?;
+                    if entries.len() > 8
+                        || value.get("count").and_then(Value::as_u64) != Some(entries.len() as u64)
+                        || entries.iter().any(|url| {
+                            url.len() > 320
+                                || url.chars().any(char::is_control)
+                                || !(url.starts_with("https://") || url.starts_with("http://"))
+                        })
+                    {
+                        return Err("Invalid recent history snapshot".into());
+                    }
+                    Ok(entries)
+                });
+                match result {
+                    Ok(entries) => {
+                        self.recent_entries = entries;
+                        self.recent_open = true;
+                        self.status.clear();
+                        Ok(())
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+            "browser.history.hide" => {
+                self.recent_open = false;
+                self.recent_entries.clear();
+                Ok(())
+            }
             "browser.bookmark.page" => {
                 let previous = self.bookmark_page;
                 self.bookmark_page = payload.parse::<usize>().unwrap_or(0).min(7);
@@ -329,31 +492,34 @@ impl BrowserUi {
                 index.to_string(),
             );
             if index == self.tabs.active {
-                item.enabled = false; // renderer highlights active tab
+                item = item.with_subtitle("Active tab");
             }
+            item.enabled = index != self.tabs.active && self.supports("browser.tab.select");
             items.push(item);
         }
 
         items.push(MenuItem::status("browser.address.header", "Address bar"));
         let address = sanitize(&self.address, MAX_LABEL_CHARACTERS);
-        items.push(
-            action(
-                "browser.address",
-                format!(
-                    "{} {}",
-                    if self.editing_address { "✎" } else { "⌕" },
-                    address
-                ),
-                "browser.address",
-                "",
-            )
-            .with_subtitle(if self.editing_address {
-                "Typing address · Enter to open · Escape to cancel"
-            } else {
-                "Tap to edit · keyboard input supported"
-            }),
-        );
-        items.push(action("browser.go", "↗ Go to address", "browser.go", ""));
+        let mut address_item = action(
+            "browser.address",
+            format!(
+                "{} {}",
+                if self.editing_address { "✎" } else { "⌕" },
+                address
+            ),
+            "browser.address",
+            "",
+        )
+        .with_subtitle(if self.editing_address {
+            "Typing address · Enter to open · Escape to cancel"
+        } else {
+            "Tap to edit · keyboard input supported"
+        });
+        address_item.enabled = self.supports("browser.address");
+        items.push(address_item);
+        let mut go = action("browser.go", "↗ Go to address", "browser.go", "");
+        go.enabled = self.supports("browser.go");
+        items.push(go);
         items.push(MenuItem::separator("browser.nav.separator"));
 
         for (id, label, kind, enabled) in [
@@ -377,7 +543,11 @@ impl BrowserUi {
             ),
             (
                 "browser.stop",
-                "■ Stop",
+                if self.supports("browser.stop") {
+                    "■ Stop"
+                } else {
+                    "Stop unavailable"
+                },
                 "browser.stop",
                 self.page.is_loading,
             ),
@@ -395,22 +565,28 @@ impl BrowserUi {
             ),
         ] {
             let mut item = action(id, label, kind, self.tabs.active.to_string());
-            item.enabled = enabled;
+            item.enabled = enabled && self.supports(kind);
             items.push(item);
         }
-        items.push(action(
+        let mut bookmark_toggle = action(
             "browser.bookmark.toggle",
-            if self.page.bookmarked {
+            if !self.supports("browser.bookmark.toggle") {
+                "Bookmarks unavailable"
+            } else if self.page.bookmarked {
                 "★ Remove bookmark"
             } else {
                 "☆ Save bookmark"
             },
             "browser.bookmark.toggle",
             "",
-        ));
-        items.push(action(
+        );
+        bookmark_toggle.enabled = self.supports("browser.bookmark.toggle");
+        items.push(bookmark_toggle);
+        let mut bookmark_expand = action(
             "browser.bookmark.expand",
-            if self.bookmarks_open {
+            if !self.supports("browser.bookmark.open") {
+                "No bookmark list"
+            } else if self.bookmarks_open {
                 "▴ Hide bookmarks"
             } else {
                 "▾ Bookmarks"
@@ -421,22 +597,74 @@ impl BrowserUi {
                 "browser.bookmark.open"
             },
             "",
-        ));
-        if self.bookmarks_open {
+        );
+        bookmark_expand.enabled = self.supports("browser.bookmark.open");
+        items.push(bookmark_expand);
+        if !self.status.is_empty() {
+            items.push(MenuItem::status(
+                "browser.status",
+                sanitize(&self.status, 96),
+            ));
+        }
+        if let Some(caps) = self.capabilities {
+            if caps.backend != "WPE-compatible fixture" {
+                items.push(MenuItem::status(
+                    "browser.backend",
+                    format!(
+                        "{} · Backend selected at launch · No shared media controls",
+                        caps.backend
+                    ),
+                ));
+            }
+        }
+        let mut history = action(
+            "browser.history.expand",
+            if !self.supports("browser.history.open") {
+                "Recent history unavailable"
+            } else if self.recent_open {
+                "▴ Hide recent history"
+            } else {
+                "▾ Recent history"
+            },
+            if self.recent_open {
+                "browser.history.hide"
+            } else {
+                "browser.history.open"
+            },
+            "",
+        );
+        history.enabled = self.supports("browser.history.open");
+        items.push(history);
+        if self.recent_open && self.supports("browser.history.open") {
+            if self.recent_entries.is_empty() {
+                items.push(MenuItem::status("browser.history.empty", "No recent pages"));
+            }
+            for (index, url) in self.recent_entries.iter().enumerate() {
+                let mut row = action(
+                    &format!("browser.history.{index}"),
+                    sanitize(url, 72),
+                    "browser.history.goto",
+                    url.clone(),
+                );
+                row.enabled = self.supports("browser.history.goto");
+                items.push(row);
+            }
+        }
+        if self.bookmarks_open && self.supports("browser.bookmark.open") {
             items.push(MenuItem::status(
                 "browser.bookmark.header",
                 format!("Saved pages · {} total", self.bookmarks.total),
             ));
             for (index, bookmark) in self.bookmarks.entries.iter().enumerate() {
-                items.push(
-                    action(
-                        &format!("browser.bookmark.{index}"),
-                        format!("★ {}", sanitize(&bookmark.title, 48)),
-                        "browser.bookmark.goto",
-                        bookmark.url.clone(),
-                    )
-                    .with_subtitle(sanitize(&bookmark.url, 72)),
-                );
+                let mut row = action(
+                    &format!("browser.bookmark.{index}"),
+                    format!("★ {}", sanitize(&bookmark.title, 48)),
+                    "browser.bookmark.goto",
+                    bookmark.url.clone(),
+                )
+                .with_subtitle(sanitize(&bookmark.url, 72));
+                row.enabled = self.supports("browser.bookmark.goto");
+                items.push(row);
             }
             if self.bookmark_page > 0 {
                 items.push(action(
@@ -454,12 +682,6 @@ impl BrowserUi {
                     (self.bookmark_page + 1).to_string(),
                 ));
             }
-        }
-        if !self.status.is_empty() {
-            items.push(MenuItem::status(
-                "browser.status",
-                sanitize(&self.status, 96),
-            ));
         }
         MenuModel::new("browser", "Nura Browser", items)
     }
