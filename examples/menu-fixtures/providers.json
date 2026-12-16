@@ -1,7 +1,8 @@
 {
   "network": {"state": "ready", "value": "Nura Lab · 82%", "message": null},
   "audio": {"state": "ready", "value": "46% · speaker", "message": null},
-  "battery": {"state": "stale", "value": "73%", "message": "sample age 3s"},
+  "battery": {"state": "stale", "value": "73% · AC unknown", "message": "sample age 3s"},
+  "battery_details": {"capacity_percent": 73, "charging": null, "external_power": "unknown"},
   "clock": {"state": "ready", "value": "23:42", "message": null},
   "brightness": {"state": "ready", "value": "62%", "message": null},
   "bluetooth": {"state": "ready", "value": "On · 1 connected", "message": null},

@@ -1,15 +1,16 @@
 use nuraloumi_providers::{
     session::OwnedDesktopSession, ActionProvider, ActionResult, ApplicationProvider,
     ApplicationSnapshot, AudioAction, AudioProvider, BacklightAction, BacklightProvider,
-    BatterySnapshot, BluetoothAction, BluetoothProvider, ClockProvider, Health, MediaAction,
-    MediaProvider, NetworkAction, NetworkProvider, NotificationAction, NotificationProvider,
-    ProbeSnapshot, ProcessProvider, ProcessSnapshot, Provider, SessionAction, SessionProvider,
-    SnapshotMeta, SystemCommandRunner,
+    BluetoothAction, BluetoothProvider, ClockProvider, Health, MediaAction, MediaProvider,
+    NetworkAction, NetworkProvider, NotificationAction, NotificationProvider, ProbeSnapshot,
+    ProcessProvider, ProcessSnapshot, Provider, SessionAction, SessionProvider, SnapshotMeta,
+    SystemCommandRunner,
 };
 use nuraloumi_render_cairo::{
     CairoRenderer, Color, HitRegion as RenderHitRegion, PaintNode, Point, Rect, RenderOptions,
     RowKind, Scene, ScrollWindow, TextStyle, Theme as RenderTheme, Viewport,
 };
+use nuraloumi_shell::battery_status::{battery_provider_value, BatteryDetails, ExternalPower};
 use nuraloumi_shell::config_reload::{prepare_from_file, PreparedConfigReload};
 use nuraloumi_shell::display_idle::DisplayIdleController;
 use nuraloumi_shell::ipc::IpcResponse;
@@ -2040,17 +2041,27 @@ fn run_live(
             {
                 Ok(sample) => {
                     let old_battery = snapshot.battery.clone();
+                    let old_battery_details = snapshot.battery_details;
                     let old_renderer = snapshot.renderer.clone();
                     snapshot.renderer = Some(sample.renderer.into());
                     snapshot.battery = match sample.battery {
-                        Ok(battery) => battery_provider_value(&battery),
-                        Err(error) => ProviderValue {
-                            state: ValueState::Error,
-                            value: None,
-                            message: Some(error.diagnostic()),
-                        },
+                        Ok(battery) => {
+                            snapshot.battery_details = BatteryDetails::from_snapshot(&battery);
+                            battery_provider_value(&battery)
+                        }
+                        Err(error) => {
+                            snapshot.battery_details = BatteryDetails::default();
+                            ProviderValue {
+                                state: ValueState::Error,
+                                value: None,
+                                message: Some(error.diagnostic()),
+                            }
+                        }
                     };
-                    if snapshot.battery != old_battery || snapshot.renderer != old_renderer {
+                    if snapshot.battery != old_battery
+                        || snapshot.battery_details != old_battery_details
+                        || snapshot.renderer != old_renderer
+                    {
                         if let Some(menu) = active_menu.as_mut() {
                             menu.shell.refresh_family(menu.family, &snapshot)?;
                             if let Some(geometry) = menu.geometry {
@@ -2070,6 +2081,7 @@ fn run_live(
                     }
                 }
                 Err(_) => {
+                    snapshot.battery_details = BatteryDetails::default();
                     snapshot.battery.state = ValueState::Error;
                     snapshot.battery.message = Some("status probe thread panicked".into());
                     snapshot.renderer = Some("Unknown".into());
@@ -2714,7 +2726,9 @@ fn build_panel_scene(
         if affordance.id == "battery" && horizontal {
             // Real battery outline + terminal + proportional fill, rather
             // than a generic status dot or a font-dependent Unicode block.
-            let (capacity, charging) = battery_presentation(affordance.value.as_deref());
+            let details = snapshot.battery_details;
+            let capacity = details.capacity_percent.filter(|p| *p <= 100);
+            let charging = details.charging == Some(true);
             let battery = Rect::new(rect.x + 8.0, rect.y + rect.height / 2.0 - 6.0, 20.0, 12.0);
             paint.push(PaintNode::RoundedRect {
                 rect: battery,
@@ -2736,6 +2750,33 @@ fn build_panel_scene(
                     ),
                     color: if charging { theme.accent } else { marker_color },
                 });
+            }
+            draw_battery_markers(&mut paint, battery, details, marker_color);
+        } else if affordance.id == "battery" {
+            let details = snapshot.battery_details;
+            let center = Point::new(rect.x + 10.0, rect.y + rect.height / 2.0);
+            // Preserve the side panel's provider-health dot when unplugged.
+            // Connected and unknown replace it with a distinct vector glyph.
+            if details.external_power == ExternalPower::Disconnected {
+                paint.push(PaintNode::FillRect {
+                    rect: Rect::new(center.x - 2.5, center.y - 2.5, 5.0, 5.0),
+                    color: marker_color,
+                });
+            } else {
+                draw_external_power_marker(
+                    &mut paint,
+                    center,
+                    details.external_power,
+                    marker_color,
+                );
+            }
+            if details.charging == Some(true) {
+                stroke_panel_icon_path(
+                    &mut paint,
+                    Point::new(center.x, center.y - 12.0),
+                    &[(1.0, -4.0), (-2.0, 0.0), (1.0, 0.0), (-1.0, 4.0)],
+                    marker_color,
+                );
             }
         } else if affordance.id == "osk" {
             // Glyph uses only Cairo primitives, including on machines without icon fonts.
@@ -2786,10 +2827,12 @@ fn build_panel_scene(
                     28.0
                 })
             .max(18.0)
+        } else if affordance.id == "battery" {
+            (rect.width - 17.0).max(18.0)
         } else {
             (rect.width - 22.0).max(18.0)
         };
-        let label = panel_text(affordance, available);
+        let label = panel_text(affordance, available, snapshot.battery_details);
         let baseline = if horizontal {
             rect.y + rect.height / 2.0 + 4.5
         } else {
@@ -2807,6 +2850,8 @@ fn build_panel_scene(
                         38.0
                     } else if affordance.id == "power" && horizontal {
                         18.0
+                    } else if affordance.id == "battery" {
+                        16.0
                     } else {
                         20.0
                     },
@@ -2814,7 +2859,11 @@ fn build_panel_scene(
             ),
             text: label,
             style: TextStyle {
-                size: 12.0,
+                size: if !horizontal && affordance.id == "battery" {
+                    11.0
+                } else {
+                    12.0
+                },
                 bold: affordance.id == "apps",
             },
             color: if affordance.state == ValueState::Unavailable {
@@ -3149,20 +3198,70 @@ fn panel_search_view(active_menu: Option<&LiveMenu>) -> PanelSearchView {
         .unwrap_or_default()
 }
 
-fn battery_presentation(value: Option<&str>) -> (Option<u8>, bool) {
-    let Some((capacity, status)) = value.and_then(|value| value.split_once('%')) else {
-        return (None, false);
-    };
-    let percent = capacity
-        .trim()
-        .parse::<u8>()
-        .ok()
-        .filter(|percent| *percent <= 100);
-    let charging = status
-        .rsplit('·')
-        .next()
-        .is_some_and(|status| status.trim().eq_ignore_ascii_case("charging"));
-    (percent, charging)
+/// Independent vector glyphs, within the existing 38px icon reservation.
+/// A plug below the battery means connected; a question mark means unknown.
+/// The charging bolt occupies a separate column and never hides the fill.
+fn draw_battery_markers(
+    paint: &mut Vec<PaintNode>,
+    battery: Rect,
+    details: BatteryDetails,
+    color: Color,
+) {
+    let center = Point::new(battery.x + 10.0, battery.bottom() + 5.0);
+    draw_external_power_marker(paint, center, details.external_power, color);
+    if details.charging == Some(true) {
+        let bolt = Point::new(battery.right() + 4.0, battery.bottom() + 4.0);
+        stroke_panel_icon_path(
+            paint,
+            bolt,
+            &[(1.0, -4.0), (-2.0, 0.0), (1.0, 0.0), (-1.0, 4.0)],
+            color,
+        );
+    }
+}
+
+fn draw_external_power_marker(
+    paint: &mut Vec<PaintNode>,
+    center: Point,
+    external_power: ExternalPower,
+    color: Color,
+) {
+    match external_power {
+        ExternalPower::Connected => {
+            stroke_panel_icon_path(
+                paint,
+                center,
+                &[(-3.0, -3.0), (-3.0, 0.0), (3.0, 0.0), (3.0, -3.0)],
+                color,
+            );
+            stroke_panel_icon_path(
+                paint,
+                center,
+                &[(-4.0, 0.0), (-4.0, 2.0), (4.0, 2.0), (4.0, 0.0)],
+                color,
+            );
+            stroke_panel_icon_path(paint, center, &[(0.0, 2.0), (0.0, 4.0)], color);
+        }
+        ExternalPower::Unknown => {
+            stroke_panel_icon_path(
+                paint,
+                center,
+                &[
+                    (-2.0, -2.0),
+                    (-1.0, -3.0),
+                    (2.0, -3.0),
+                    (3.0, -1.0),
+                    (0.0, 1.0),
+                ],
+                color,
+            );
+            paint.push(PaintNode::FillRect {
+                rect: Rect::new(center.x, center.y + 3.0, 1.5, 1.5),
+                color,
+            });
+        }
+        ExternalPower::Disconnected => {}
+    }
 }
 
 fn compact_clock(value: Option<&str>) -> String {
@@ -3186,7 +3285,11 @@ fn compact_clock(value: Option<&str>) -> String {
     }
 }
 
-fn panel_text(affordance: &PanelAffordance, available_width: f64) -> String {
+fn panel_text(
+    affordance: &PanelAffordance,
+    available_width: f64,
+    battery: BatteryDetails,
+) -> String {
     let raw = match (affordance.id.as_str(), affordance.value.as_deref()) {
         ("player", _) => "Player".to_owned(),
         ("clock", value) => compact_clock(value),
@@ -3196,14 +3299,10 @@ fn panel_text(affordance: &PanelAffordance, available_width: f64) -> String {
             value.split('·').next().unwrap_or(value).trim().to_owned()
         }
         ("network" | "audio", None) => "—".to_owned(),
-        ("battery", value) => {
-            let (percent, charging) = battery_presentation(value);
-            match percent {
-                Some(percent) if charging => format!("{percent}% ⚡"),
-                Some(percent) => format!("{percent}%"),
-                None => "--%".to_owned(),
-            }
-        }
+        ("battery", _) => battery
+            .capacity_percent
+            .filter(|p| *p <= 100)
+            .map_or_else(|| "--%".to_owned(), |p| format!("{p}%")),
         (_, Some(value)) if !value.is_empty() => format!("{} · {value}", affordance.label),
         _ => affordance.label.clone(),
     };
@@ -3278,33 +3377,6 @@ fn shell_hit_region(scene: &Scene, x: f64, y: f64) -> Option<ShellHitRegion> {
     })
 }
 
-fn battery_label(battery: &BatterySnapshot) -> Option<String> {
-    battery
-        .supplies
-        .iter()
-        .filter(|supply| supply.kind == nuraloumi_providers::battery::PowerSupplyKind::Battery)
-        .find_map(|supply| {
-            supply
-                .capacity_percent
-                .map(|capacity| (capacity, supply.status.as_deref()))
-        })
-        .map(|(capacity, status)| match status {
-            Some(status) if !status.is_empty() => format!("{capacity}% · {status}"),
-            _ => format!("{capacity}%"),
-        })
-}
-
-fn battery_provider_value(battery: &BatterySnapshot) -> ProviderValue {
-    let mut value = probe_value(&battery.meta, battery_label(battery), &battery.issues);
-    if value.value.is_none() && matches!(value.state, ValueState::Ready | ValueState::Stale) {
-        // AC adapters often expose a field named capacity too. That isn't
-        // evidence of a battery percentage and must not show as healthy.
-        value.state = ValueState::Unavailable;
-        value.message = Some("no battery capacity available".into());
-    }
-    value
-}
-
 fn fixture_snapshot_from_probe(probe: &ProbeSnapshot) -> FixtureSnapshot {
     let network_value = if probe.network.connected {
         let mut value = probe
@@ -3350,6 +3422,7 @@ fn fixture_snapshot_from_probe(probe: &ProbeSnapshot) -> FixtureSnapshot {
         wifi_radio_enabled: probe.network.radio_enabled,
         audio: probe_value(&probe.audio.meta, audio_value, &probe.audio.issues),
         battery: battery_provider_value(&probe.battery),
+        battery_details: BatteryDetails::from_snapshot(&probe.battery),
         clock: probe_value(
             &probe.clock.meta,
             Some(probe.clock.time_label.clone()),
@@ -4438,21 +4511,44 @@ mod tests {
                     state: ValueState::Ready,
                 },
                 140.0,
+                BatteryDetails::default(),
             )
         };
         assert_eq!(display("clock", Some("07:05 Europe/Berlin")), "07:05");
         assert_eq!(display("clock", None), "--:--");
         assert_eq!(display("clock", Some("nonsense")), "--:--");
-        assert_eq!(display("battery", Some("75% · Discharging")), "75%");
-        assert_eq!(display("battery", Some("75% · Charging")), "75% ⚡");
-        assert_eq!(display("battery", Some("75% · Not charging")), "75%");
         assert_eq!(display("battery", None), "--%");
-        assert_eq!(battery_presentation(Some("101% · Charging")), (None, true));
+        let affordance = PanelAffordance {
+            id: "battery".into(),
+            label: "Battery".into(),
+            value: Some("misleading".into()),
+            state: ValueState::Ready,
+        };
+        let details = BatteryDetails {
+            capacity_percent: Some(75),
+            charging: Some(true),
+            external_power: ExternalPower::Connected,
+        };
+        assert_eq!(panel_text(&affordance, 140.0, details), "75%");
+        assert_eq!(
+            panel_text(
+                &affordance,
+                140.0,
+                BatteryDetails {
+                    capacity_percent: Some(101),
+                    ..details
+                }
+            ),
+            "--%"
+        );
     }
 
     #[test]
     fn battery_status_never_uses_adapter_capacity_as_battery_level() {
-        use nuraloumi_providers::battery::{PowerSupply, PowerSupplyKind};
+        use nuraloumi_providers::{
+            battery::{PowerSupply, PowerSupplyKind},
+            BatterySnapshot,
+        };
         let mut battery = BatterySnapshot {
             meta: SnapshotMeta::new(12, Health::Healthy, false, "fixture"),
             supplies: vec![PowerSupply {
@@ -4467,7 +4563,7 @@ mod tests {
         };
         let unknown = battery_provider_value(&battery);
         assert_eq!(unknown.state, ValueState::Unavailable);
-        assert_eq!(unknown.value, None);
+        assert_eq!(unknown.value.as_deref(), Some("AC connected"));
         battery.supplies.push(PowerSupply {
             name: "BAT0".into(),
             kind: PowerSupplyKind::Battery,
@@ -4478,7 +4574,7 @@ mod tests {
         });
         assert_eq!(
             battery_provider_value(&battery).value.as_deref(),
-            Some("74% · Charging")
+            Some("74% · Charging · AC connected")
         );
         battery.supplies[1].capacity_percent = None;
         battery.meta.health = Health::Degraded;
@@ -4619,6 +4715,11 @@ mod tests {
     fn battery_fill_and_power_icon_are_deterministic_and_font_independent() {
         let mut snapshot = FixtureSnapshot::default();
         snapshot.battery.value = Some("25% · Charging".to_owned());
+        snapshot.battery_details = BatteryDetails {
+            capacity_percent: Some(25),
+            charging: Some(true),
+            external_power: ExternalPower::Connected,
+        };
         snapshot.battery.state = ValueState::Ready;
         let config = ShellConfig::default();
         let scene = build_panel_scene(
@@ -4650,6 +4751,133 @@ mod tests {
             node,
             PaintNode::Text { text, .. } if text == "⏻"
         )));
+    }
+
+    #[test]
+    fn ac_and_charging_markers_are_independent_and_preserve_layout() {
+        let theme = RenderTheme::dark();
+        let config = ShellConfig::default();
+        let build = |external_power, charging, capacity_percent| {
+            let snapshot = FixtureSnapshot {
+                battery_details: BatteryDetails {
+                    external_power,
+                    charging,
+                    capacity_percent,
+                },
+                ..FixtureSnapshot::default()
+            };
+            build_panel_scene(
+                &snapshot,
+                &config,
+                &PanelSearchView::default(),
+                (1024, 48, 1),
+                theme,
+            )
+        };
+        let offline = build(ExternalPower::Disconnected, Some(false), Some(100));
+        let online = build(ExternalPower::Connected, Some(false), Some(100));
+        let unknown = build(ExternalPower::Unknown, Some(false), Some(100));
+        let charging = build(ExternalPower::Connected, Some(true), Some(100));
+        let adapter_only = build(ExternalPower::Connected, None, None);
+        let hit = |scene: &Scene| {
+            scene
+                .hits
+                .iter()
+                .find(|h| h.item_id == "battery")
+                .unwrap()
+                .rect
+        };
+        let rect = hit(&offline);
+        let glyph_lines = |scene: &Scene, left: f64, right: f64| {
+            scene
+                .paint
+                .iter()
+                .filter(|n| {
+                    matches!(
+                        n, PaintNode::Line { from, to, .. }
+                        if from.x >= left && from.x <= right && to.x >= left && to.x <= right
+                            && from.y >= rect.y + rect.height / 2.0 + 7.0
+                            && to.y >= rect.y + rect.height / 2.0 + 6.0
+                    )
+                })
+                .count()
+        };
+        let plug = |scene: &Scene| glyph_lines(scene, rect.x + 12.0, rect.x + 24.0);
+        let bolt = |scene: &Scene| glyph_lines(scene, rect.x + 29.0, rect.x + 36.0);
+        assert_eq!(plug(&offline), 0);
+        assert!(plug(&online) >= 5);
+        assert!(plug(&unknown) > 0 && plug(&unknown) < plug(&online));
+        assert_eq!(plug(&charging), plug(&online));
+        assert_eq!(bolt(&online), 0);
+        assert!(bolt(&charging) > 0);
+        assert_eq!(plug(&adapter_only), plug(&online));
+        for scene in [&online, &unknown, &charging, &adapter_only] {
+            assert_eq!(hit(scene), rect);
+        }
+        let filled = |scene: &Scene| {
+            scene.paint.iter().any(|n| {
+                matches!(
+                    n, PaintNode::FillRect { rect: r, .. }
+                    if r.x == rect.x + 10.0 && r.width == 16.0 && r.height == 8.0
+                )
+            })
+        };
+        assert!(filled(&offline) && filled(&online) && filled(&charging));
+        assert!(!filled(&adapter_only));
+    }
+
+    #[test]
+    fn side_battery_retains_health_marker_and_full_percentage() {
+        let config = ShellConfig {
+            panel_edge: ShellPanelEdge::Left,
+            ..ShellConfig::default()
+        };
+        let mut snapshot = FixtureSnapshot {
+            battery_details: BatteryDetails {
+                capacity_percent: Some(100),
+                charging: Some(false),
+                external_power: ExternalPower::Disconnected,
+            },
+            ..FixtureSnapshot::default()
+        };
+        snapshot.battery.state = ValueState::Stale;
+        let theme = RenderTheme::dark();
+        let build = |snapshot: &FixtureSnapshot| {
+            build_panel_scene(
+                snapshot,
+                &config,
+                &PanelSearchView::default(),
+                (48, 600, 1),
+                theme,
+            )
+        };
+        let offline = build(&snapshot);
+        let rect = offline
+            .hits
+            .iter()
+            .find(|h| h.item_id == "battery")
+            .unwrap()
+            .rect;
+        assert!(offline.paint.iter().any(|n| matches!(
+            n, PaintNode::FillRect { rect: r, color } if r.width == 5.0 && r.height == 5.0 && r.y >= rect.y && r.bottom() <= rect.bottom() && *color == theme.warning
+        )));
+        assert!(offline.paint.iter().any(|n| matches!(
+            n, PaintNode::Text { text, origin, .. } if text == "100%" && origin.y >= rect.y && origin.y <= rect.bottom()
+        )));
+        snapshot.battery_details.external_power = ExternalPower::Connected;
+        let online = build(&snapshot);
+        assert!(online.paint.iter().any(|n| matches!(
+            n, PaintNode::Line { from, to, color, .. } if from.y >= rect.y && to.y <= rect.bottom() && from.x >= rect.x + 5.0 && from.x <= rect.x + 15.0 && *color == theme.warning
+        )));
+        assert_eq!(
+            online
+                .hits
+                .iter()
+                .find(|h| h.item_id == "battery")
+                .unwrap()
+                .rect,
+            rect
+        );
     }
 
     #[test]
@@ -4700,7 +4928,7 @@ mod tests {
             value: Some("Werkstatt-Gastnetz · 82%".into()),
             state: ValueState::Ready,
         };
-        let label = panel_text(&affordance, 70.0);
+        let label = panel_text(&affordance, 70.0, BatteryDetails::default());
         assert!(label.ends_with('…'));
         assert!(label.chars().count() <= 10);
     }

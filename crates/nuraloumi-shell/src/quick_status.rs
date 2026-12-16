@@ -1,5 +1,5 @@
 //! Pure, touch-sized status-sheet geometry. No native commands or Wayland calls.
-use crate::FixtureSnapshot;
+use crate::{battery_status::ExternalPower, FixtureSnapshot, ValueState};
 use nuraloumi_core::MenuModel;
 use nuraloumi_render_cairo::{
     Color, Fill, HitRegion, PaintNode, Point, Rect, RowKind, Scene, ScrollWindow, TextStyle, Theme,
@@ -151,14 +151,35 @@ pub fn scene(
         19.0,
         theme.primary_text,
     );
-    if let Some(battery) = snapshot.battery.value.as_deref() {
+    if snapshot.battery.value.is_some() {
+        // Full status remains in the battery row; the header has only 82px
+        // of text space. Render a compact typed value instead of clipping it.
+        let details = snapshot.battery_details;
+        let mut battery = details
+            .capacity_percent
+            .filter(|p| *p <= 100)
+            .map_or_else(|| "--%".to_owned(), |p| format!("{p}%"));
+        battery.push_str(match details.external_power {
+            ExternalPower::Connected => " AC",
+            ExternalPower::Disconnected => "",
+            ExternalPower::Unknown => " AC?",
+        });
+        if details.charging == Some(true) {
+            battery.push_str(" chg");
+        }
+        let color = match snapshot.battery.state {
+            ValueState::Ready => theme.secondary_text,
+            ValueState::Stale => theme.warning,
+            ValueState::Unavailable => theme.hint,
+            ValueState::Error => theme.error,
+        };
         text(
             &mut paint,
             viewport.width - 98.0,
             28.0,
-            battery,
+            &battery,
             11.0,
-            theme.secondary_text,
+            color,
         );
     }
     paint.push(PaintNode::Line {
@@ -455,6 +476,31 @@ mod tests {
                 .enabled
         );
         assert!(scene.hit_test(25.0, 254.0).is_none());
+    }
+
+    #[test]
+    fn battery_header_is_compact_and_typed() {
+        use crate::battery_status::BatteryDetails;
+        let snapshot = FixtureSnapshot {
+            battery_details: BatteryDetails {
+                capacity_percent: Some(100),
+                charging: Some(false),
+                external_power: ExternalPower::Connected,
+            },
+            ..FixtureSnapshot::default()
+        };
+        let model = build_power_menu(&snapshot);
+        let rendered = scene(
+            &model,
+            &snapshot,
+            None,
+            None,
+            Viewport::new(420.0, 574.0, 1.0),
+            Theme::dark(),
+        );
+        assert!(rendered.paint.iter().any(|node| matches!(
+            node, PaintNode::Text { text, .. } if text == "100% AC"
+        )));
     }
 
     #[test]
