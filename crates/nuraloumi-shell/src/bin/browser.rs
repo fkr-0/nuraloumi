@@ -8,7 +8,8 @@ use nuraloumi_core::{MenuAction, MenuModel, MenuState, SemanticInput};
 use nuraloumi_render_cairo::{CairoRenderer, Scene, Viewport};
 use nuraloumi_shell::browser::scene::browser_scene;
 use nuraloumi_shell::browser::{
-    Bookmark, BrowserRpc, BrowserUi, NativeBrowser, PageStatus, Tab, MAX_BOOKMARK_PAGE, MAX_TABS,
+    Bookmark, BrowserCapabilities, BrowserRpc, BrowserUi, NativeBrowser, PageStatus, Tab,
+    MAX_BOOKMARK_PAGE, MAX_TABS,
 };
 use nuraloumi_shell::{load_config_or_default, ShellConfig, Theme};
 use nuraloumi_wayland::{
@@ -101,6 +102,13 @@ enum Connection {
 }
 
 impl BrowserRpc for Connection {
+    fn capabilities(&mut self) -> Result<BrowserCapabilities, String> {
+        match self {
+            Self::Native(browser) => browser.capabilities(),
+            Self::Fixture(browser) => browser.capabilities(),
+        }
+    }
+
     fn request(&mut self, command: &str, argument: Option<&str>) -> Result<Value, String> {
         match self {
             Self::Native(browser) => browser.request(command, argument),
@@ -151,6 +159,17 @@ impl<R: BrowserRpc, F: FnMut() -> Option<String>> MonitoredRpc<R, F> {
 }
 
 impl<R: BrowserRpc, F: FnMut() -> Option<String>> BrowserRpc for MonitoredRpc<R, F> {
+    fn capabilities(&mut self) -> Result<BrowserCapabilities, String> {
+        if let Some(message) = self.poll_terminal() {
+            return Err(message.to_owned());
+        }
+        let result = self.inner.capabilities();
+        if let Some(message) = self.poll_terminal() {
+            return Err(message.to_owned());
+        }
+        result
+    }
+
     fn request(&mut self, command: &str, argument: Option<&str>) -> Result<Value, String> {
         if let Some(message) = self.poll_terminal() {
             return Err(message.to_owned());
@@ -192,6 +211,7 @@ impl BrowserRpc for FixtureRpc {
                 bookmarked: self.bookmarks.iter().any(|item| item.url == tab.uri),
             })),
             "tabs" => Ok(json!({"tabs": self.tabs, "active": self.active})),
+            "recent" => Ok(json!({"entries": [], "count": 0})),
             "bookmarks" => {
                 let page = argument.unwrap_or("0").parse::<usize>().unwrap_or(0).min(7);
                 let offset = page * MAX_BOOKMARK_PAGE;
@@ -564,11 +584,13 @@ fn run(
                             Key::Text(ref text) if text.eq_ignore_ascii_case("t") => {
                                 action = menu
                                     .item_by_id("browser.tab.new")
+                                    .filter(|item| item.is_actionable())
                                     .and_then(|item| item.action.clone());
                             }
                             Key::Text(ref text) if text.eq_ignore_ascii_case("w") => {
                                 action = menu
                                     .item_by_id("browser.tab.close")
+                                    .filter(|item| item.is_actionable())
                                     .and_then(|item| item.action.clone());
                             }
                             _ => {}

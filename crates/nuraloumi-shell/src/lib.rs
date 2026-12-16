@@ -6,6 +6,7 @@
 //! provider dispatch. No system command is constructed or executed by core or
 //! renderer code.
 
+pub mod battery_status;
 pub mod browser;
 pub mod config_migration;
 pub mod config_reload;
@@ -1464,6 +1465,8 @@ pub struct FixtureSnapshot {
     pub wifi_radio_enabled: Option<bool>,
     pub audio: ProviderValue,
     pub battery: ProviderValue,
+    #[serde(default)]
+    pub battery_details: battery_status::BatteryDetails,
     pub clock: ProviderValue,
     pub brightness: ProviderValue,
     #[serde(default = "default_display_always_on")]
@@ -1527,8 +1530,12 @@ impl Default for FixtureSnapshot {
             },
             battery: ProviderValue {
                 state: ValueState::Ready,
-                value: Some("73%".into()),
+                value: Some("73% · AC unknown".into()),
                 message: None,
+            },
+            battery_details: battery_status::BatteryDetails {
+                capacity_percent: Some(73),
+                ..battery_status::BatteryDetails::default()
             },
             clock: ProviderValue {
                 state: ValueState::Ready,

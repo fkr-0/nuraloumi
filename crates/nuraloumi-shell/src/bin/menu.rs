@@ -1524,25 +1524,14 @@ fn fixture_snapshot_from_probe(probe: &ProbeSnapshot) -> FixtureSnapshot {
     let brightness_value = preferred_backlight.map(|device| format!("{}%", device.percent));
     let brightness_writable = preferred_backlight.is_some_and(|device| device.writable);
 
-    let battery_value = probe
-        .battery
-        .supplies
-        .iter()
-        .find_map(|supply| {
-            supply
-                .capacity_percent
-                .map(|capacity| (capacity, supply.status.as_deref()))
-        })
-        .map(|(capacity, status)| match status {
-            Some(status) => format!("{capacity}% · {status}"),
-            None => format!("{capacity}%"),
-        });
-
     FixtureSnapshot {
         network: probe_value(&probe.network.meta, network_value, &probe.network.issues),
         wifi_radio_enabled: probe.network.radio_enabled,
         audio: probe_value(&probe.audio.meta, audio_value, &probe.audio.issues),
-        battery: probe_value(&probe.battery.meta, battery_value, &probe.battery.issues),
+        battery: nuraloumi_shell::battery_status::battery_provider_value(&probe.battery),
+        battery_details: nuraloumi_shell::battery_status::BatteryDetails::from_snapshot(
+            &probe.battery,
+        ),
         clock: probe_value(
             &probe.clock.meta,
             Some(probe.clock.time_label.clone()),

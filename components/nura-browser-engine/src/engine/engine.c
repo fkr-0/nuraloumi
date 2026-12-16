@@ -32,6 +32,7 @@ typedef struct {
     guint sigterm_source;
     guint timer_source;
     guint media_probe_source;
+    GCancellable *media_probe_cancel;
     WPEView *wpe_view;       /* Borrowed: owned by context.view. */
     WPEDisplay *display;     /* Borrowed: owned by WPEView. */
 } NuraBrowserEngine;
@@ -53,6 +54,29 @@ static void on_load_changed(WebKitWebView *view, WebKitLoadEvent stage,
 static gboolean
 configure_webcodecs_compatibility(WebKitWebView *view, GError **error)
 {
+#ifndef NURA_PRODUCER_PROFILE
+#define NURA_PRODUCER_PROFILE "system"
+#endif
+    /* The distro SDK may contain video even for the browser-only engine.
+     * Disable media elements/MSE before loading a page. An explicitly
+     * selected media-capable producer leaves ordinary WebKit settings alone;
+     * this does not assert codec, GL, or physical presentation availability. */
+    if (g_strcmp0(NURA_PRODUCER_PROFILE, "browser-only") == 0) {
+        WebKitSettings *settings = webkit_web_view_get_settings(view);
+        if (!settings) {
+            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                                "WPE browser-only settings unavailable");
+            return FALSE;
+        }
+        webkit_settings_set_enable_media(settings, FALSE);
+        webkit_settings_set_enable_mediasource(settings, FALSE);
+        if (webkit_settings_get_enable_media(settings) ||
+            webkit_settings_get_enable_mediasource(settings)) {
+            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                                "WPE browser-only media policy not applied");
+            return FALSE;
+        }
+    }
     const char *disable_video = g_getenv("NURA_DISABLE_WEB_CODECS_VIDEO");
     if (!disable_video || g_strcmp0(disable_video, "0") == 0)
         return TRUE;
@@ -267,6 +291,8 @@ on_media_probe_result(GObject *source, GAsyncResult *result, gpointer user_data)
     JSCValue *value = webkit_web_view_evaluate_javascript_finish(
         WEBKIT_WEB_VIEW(source), result, &error);
     if (!value) {
+        if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+            return;
         g_message("NURA_MEDIA_C2 {\"probeError\":true}");
         return;
     }
@@ -288,7 +314,7 @@ poll_media_probe(gpointer user_data)
         return G_SOURCE_CONTINUE;
     g_object_set_data(G_OBJECT(engine->context.view), "nura-media-c2-pending", GINT_TO_POINTER(1));
     webkit_web_view_evaluate_javascript(engine->context.view,
-        media_probe_script, -1, "nura-media-c2", NULL, NULL,
+        media_probe_script, -1, "nura-media-c2", NULL, engine->media_probe_cancel,
         on_media_probe_result, NULL);
     return G_SOURCE_CONTINUE;
 }
@@ -544,6 +570,8 @@ cleanup_engine(NuraBrowserEngine *engine)
 {
     if (engine->media_probe_source)
         g_source_remove(engine->media_probe_source);
+    if (engine->media_probe_cancel)
+        g_cancellable_cancel(engine->media_probe_cancel);
     if (engine->timer_source)
         g_source_remove(engine->timer_source);
     if (engine->sigterm_source)
@@ -553,17 +581,22 @@ cleanup_engine(NuraBrowserEngine *engine)
 
     if (engine->control_started)
         nurabrowser_control_stop(&engine->context);
-    if (engine->nav_attached)
-        nurabrowser_nav_shutdown(&engine->context);
-
+    /* Disconnect platform notifications before releasing navigation's views.
+     * WebKit owns the platform objects; the engine only borrows them. */
     if (engine->wpe_view)
         g_signal_handlers_disconnect_by_data(engine->wpe_view, engine);
     if (engine->display)
         g_signal_handlers_disconnect_by_data(engine->display, engine);
+    engine->wpe_view = NULL;
+    engine->display = NULL;
+    if (engine->nav_attached)
+        nurabrowser_nav_shutdown(&engine->context);
+
     if (engine->context.view) {
         g_signal_handlers_disconnect_by_data(engine->context.view, engine);
         g_clear_object(&engine->context.view);
     }
+    g_clear_object(&engine->media_probe_cancel);
     if (engine->context.loop)
         g_main_loop_unref(engine->context.loop);
     g_clear_pointer(&engine->context.state_dir, g_free);
@@ -686,8 +719,10 @@ nurabrowser_engine_run(const NuraBrowserOptions *options)
     }
 
     /* Explicitly opt-in, independent from WebCodecs and composition. */
-    if (g_strcmp0(g_getenv("NURABROWSER_HLS_PROBE_C2"), "1") == 0)
+    if (g_strcmp0(g_getenv("NURABROWSER_HLS_PROBE_C2"), "1") == 0) {
+        engine.media_probe_cancel = g_cancellable_new();
         engine.media_probe_source = g_timeout_add_seconds(1, poll_media_probe, &engine);
+    }
 
     g_message("NuraBrowser: starting WPEPlatform '%s' (control %s)",
               options->platform, options->no_control ? "off" : "on");

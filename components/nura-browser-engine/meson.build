@@ -44,6 +44,7 @@ endif
 inc = include_directories('include')
 executable('nurabrowser-core', browser_sources,
   include_directories: inc,
+  c_args: ['-DNURA_PRODUCER_PROFILE="' + get_option('producer_profile') + '"'],
   dependencies: [glib, gio, gio_unix, gobject, webkit, platform, json_glib],
   install: true,
   install_dir: get_option('libexecdir') / 'nuraloumi' / 'browser')

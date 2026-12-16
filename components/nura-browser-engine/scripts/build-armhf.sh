@@ -21,7 +21,7 @@ export CFLAGS="--sysroot=$sysroot -march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=har
 export LDFLAGS="--sysroot=$sysroot -march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard"
 meson setup "$builddir" "$project" \
     --cross-file "$project/packaging/armhf-gnueabihf.ini" \
-    --prefix=/usr -Dlibexecdir=libexec -Darmhf_qualification=true
+    --prefix=/usr -Dlibexecdir=libexec -Darmhf_qualification=true -Dproducer_profile="${CI_WPE_PROFILE-system}"
 meson compile -C "$builddir"
 # Cross target is never run on the host. Static audit is necessary, not enough.
 python3 "$project/scripts/qualify.py" --mode armhf --sysroot "$sysroot" \
