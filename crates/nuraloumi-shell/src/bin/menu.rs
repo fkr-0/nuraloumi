@@ -1581,6 +1581,7 @@ fn fixture_snapshot_from_probe(probe: &ProbeSnapshot) -> FixtureSnapshot {
             message: Some("Notification history not refreshed yet".into()),
         },
         notification_history: Vec::new(),
+        feature_statuses: Vec::new(),
         wifi_networks,
         bluetooth_devices: probe
             .bluetooth
@@ -1727,6 +1728,9 @@ fn refresh_notification_snapshot(snapshot: &mut FixtureSnapshot) {
 
 fn refresh_control_center_tab_snapshot(snapshot: &mut FixtureSnapshot, tab: ControlCenterTab) {
     match tab {
+        ControlCenterTab::FeaturesServices => {
+            snapshot.feature_statuses = nuraloumi_shell::feature_status::snapshot_system();
+        }
         ControlCenterTab::Media => refresh_media_snapshot(snapshot),
         ControlCenterTab::Notifications => refresh_notification_snapshot(snapshot),
         ControlCenterTab::Network | ControlCenterTab::Display | ControlCenterTab::System => {}

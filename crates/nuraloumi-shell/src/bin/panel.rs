@@ -13,6 +13,7 @@ use nuraloumi_render_cairo::{
 use nuraloumi_shell::config_reload::{prepare_from_file, PreparedConfigReload};
 use nuraloumi_shell::display_idle::DisplayIdleController;
 use nuraloumi_shell::ipc::IpcResponse;
+use nuraloumi_shell::osk::{NativeOskRunner, OskController, OskState};
 use nuraloumi_shell::panel_status::{PanelStatusSample, PanelStatusSchedule};
 use nuraloumi_shell::quick_status;
 use nuraloumi_shell::surface_catalog::{IpcRuntime, SurfaceCatalog, SurfaceObservation};
@@ -342,6 +343,7 @@ struct PanelActivationContext<'a> {
 struct PanelSearchView {
     query: String,
     focused: bool,
+    osk_state: Option<OskState>,
 }
 
 // Wayland's pointer protocol does not expose whether a click was synthesized
@@ -804,6 +806,7 @@ fn run_live(
     let renderer = CairoRenderer::default();
     let mut panel = PanelController::default();
     let mut display_idle = DisplayIdleController::default();
+    let mut osk = OskController::new(NativeOskRunner);
     let mut panel_geometry: Option<(u32, u32, i32)> = None;
     let mut panel_scene: Option<Scene> = None;
     let mut panel_pointer_press: Option<String> = None;
@@ -930,6 +933,10 @@ fn run_live(
                 &renderer,
                 panel_geometry,
             );
+            if !config.panel.osk.enabled {
+                osk.shutdown();
+            }
+            panel_scene = None;
             request.respond(response);
         }
         let toplevel_changed = backend.drain_toplevel_events().count() > 0;
@@ -1072,7 +1079,8 @@ fn run_live(
                         scale,
                     } => {
                         panel_geometry = Some((width, height, scale));
-                        let search = panel_search_view(active_menu.as_ref());
+                        let mut search = panel_search_view(active_menu.as_ref());
+                        search.osk_state = Some(osk.state(&config.panel.osk));
                         panel_scene = Some(render_panel_and_present(
                             &mut backend,
                             panel_surface,
@@ -1118,6 +1126,7 @@ fn run_live(
                                         &mut panel,
                                         &mut active_menu,
                                         &id,
+                                        &mut osk,
                                         PanelActivationContext {
                                             output: output.as_ref(),
                                             policy,
@@ -1167,6 +1176,7 @@ fn run_live(
                                 &mut panel,
                                 &mut active_menu,
                                 &item_id,
+                                &mut osk,
                                 PanelActivationContext {
                                     output: output.as_ref(),
                                     policy,
@@ -1241,6 +1251,7 @@ fn run_live(
                                             &mut panel,
                                             &mut active_menu,
                                             &target,
+                                            &mut osk,
                                             PanelActivationContext {
                                                 output: output.as_ref(),
                                                 policy,
@@ -1276,7 +1287,8 @@ fn run_live(
                 // redraw is skipped and the press is never shown.
                 if panel_press_dirty {
                     if let Some(geometry) = panel_geometry {
-                        let search = panel_search_view(active_menu.as_ref());
+                        let mut search = panel_search_view(active_menu.as_ref());
+                        search.osk_state = Some(osk.state(&config.panel.osk));
                         panel_scene = Some(render_panel_feedback_and_present(
                             &mut backend,
                             panel_surface,
@@ -2151,7 +2163,8 @@ fn run_live(
         }
         if panel_scene.is_none() {
             if let Some(geometry) = panel_geometry {
-                let search = panel_search_view(active_menu.as_ref());
+                let mut search = panel_search_view(active_menu.as_ref());
+                search.osk_state = Some(osk.state(&config.panel.osk));
                 panel_scene = Some(render_panel_feedback_and_present(
                     &mut backend,
                     panel_surface,
@@ -2300,6 +2313,7 @@ fn open_live_menu(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn activate_panel_target(
     backend: &mut WaylandBackend,
     config: &ShellConfig,
@@ -2307,8 +2321,15 @@ fn activate_panel_target(
     panel: &mut PanelController,
     active_menu: &mut Option<LiveMenu>,
     item_id: &str,
+    osk: &mut OskController<NativeOskRunner>,
     context: PanelActivationContext<'_>,
 ) -> Result<(), String> {
+    if item_id == "osk" {
+        if let Err(error) = osk.toggle(&config.panel.osk) {
+            eprintln!("nuraloumi-panel: optional keyboard unavailable: {error}");
+        }
+        return Ok(());
+    }
     let Some(target) = panel_target_for_id(item_id) else {
         return Ok(());
     };
@@ -2555,7 +2576,32 @@ fn build_panel_scene(
         f64::from(scale.max(1)),
     );
     let panel_rect = viewport.logical_rect();
-    let affordances = live_panel_affordances(snapshot, search);
+    let mut affordances = live_panel_affordances(snapshot, search);
+    if config.panel.osk.enabled && config.panel.osk.show_icon {
+        let state = search.osk_state.unwrap_or(OskState::Unavailable);
+        let item = PanelAffordance {
+            id: "osk".into(),
+            label: "Keyboard".into(),
+            value: Some(
+                match state {
+                    OskState::Visible => "On",
+                    OskState::Hidden => "Off",
+                    OskState::Unavailable => "Unavailable",
+                    OskState::Disabled => "Disabled",
+                }
+                .into(),
+            ),
+            state: if state == OskState::Unavailable {
+                ValueState::Unavailable
+            } else {
+                ValueState::Ready
+            },
+        };
+        match config.panel.osk.slot {
+            nuraloumi_shell::OskSlot::Left => affordances.insert(1.min(affordances.len()), item),
+            nuraloumi_shell::OskSlot::Right => affordances.push(item),
+        }
+    }
     let horizontal = matches!(
         config.panel_edge,
         ShellPanelEdge::Top | ShellPanelEdge::Bottom
@@ -2685,6 +2731,21 @@ fn build_panel_scene(
                         8.0,
                     ),
                     color: if charging { theme.accent } else { marker_color },
+                });
+            }
+        } else if affordance.id == "osk" {
+            // Glyph uses only Cairo primitives, including on machines without icon fonts.
+            let key_rect = Rect::new(rect.x + 8.0, rect.y + rect.height / 2.0 - 7.0, 23.0, 14.0);
+            paint.push(PaintNode::RoundedRect {
+                rect: key_rect,
+                radius: 2.0,
+                fill: nuraloumi_render_cairo::Fill::Solid(theme.raised),
+                stroke: Some((marker_color, 1.5)),
+            });
+            for x in [12.0, 18.0, 24.0] {
+                paint.push(PaintNode::FillRect {
+                    rect: Rect::new(rect.x + x, key_rect.y + 4.0, 3.0, 3.0),
+                    color: marker_color,
                 });
             }
         } else if horizontal && matches!(affordance.id.as_str(), "apps" | "network" | "audio") {
@@ -3001,6 +3062,7 @@ fn panel_affordance_rects(
             "renderer" => Some(90.0),
             "clock" => Some(72.0),
             "power" => Some(48.0),
+            "osk" => Some(72.0),
             _ => None,
         }
     }
@@ -3008,9 +3070,13 @@ fn panel_affordance_rects(
     let known = affordances
         .iter()
         .all(|item| item.id == "search" || width_for(&item.id).is_some());
+    let osk_on_left = affordances.iter().position(|a| a.id == "osk")
+        < affordances.iter().position(|a| a.id == "search");
     let left_total: f64 = affordances
         .iter()
-        .filter(|item| matches!(item.id.as_str(), "apps" | "network"))
+        .filter(|item| {
+            matches!(item.id.as_str(), "apps" | "network") || (item.id == "osk" && osk_on_left)
+        })
         .filter_map(|item| width_for(&item.id))
         .sum();
     let right_total: f64 = affordances
@@ -3019,7 +3085,7 @@ fn panel_affordance_rects(
             matches!(
                 item.id.as_str(),
                 "player" | "audio" | "battery" | "renderer" | "clock" | "power"
-            )
+            ) || (item.id == "osk" && !osk_on_left)
         })
         .filter_map(|item| width_for(&item.id))
         .sum();
@@ -3052,6 +3118,11 @@ fn panel_affordance_rects(
                 left_x += width;
                 rect
             }
+            "osk" if osk_on_left => {
+                let rect = Rect::new(left_x, panel_rect.y, 72.0, panel_rect.height);
+                left_x += 72.0;
+                rect
+            }
             "search" => Rect::new(search_x, panel_rect.y, search_width, panel_rect.height),
             _ => {
                 let width = width_for(&item.id).expect("known right panel affordance");
@@ -3067,6 +3138,7 @@ fn panel_search_view(active_menu: Option<&LiveMenu>) -> PanelSearchView {
     active_menu
         .filter(|menu| menu.family == MenuFamily::Launcher)
         .map(|menu| PanelSearchView {
+            osk_state: None,
             query: menu.shell.state.query.clone(),
             focused: menu.shell.search_focused,
         })
@@ -3317,6 +3389,7 @@ fn fixture_snapshot_from_probe(probe: &ProbeSnapshot) -> FixtureSnapshot {
             message: Some("Notification history not refreshed yet".into()),
         },
         notification_history: Vec::new(),
+        feature_statuses: Vec::new(),
         wifi_networks,
         bluetooth_devices: probe
             .bluetooth
@@ -3503,6 +3576,9 @@ fn refresh_notification_snapshot(snapshot: &mut FixtureSnapshot) {
 
 fn refresh_control_center_tab_snapshot(snapshot: &mut FixtureSnapshot, tab: ControlCenterTab) {
     match tab {
+        ControlCenterTab::FeaturesServices => {
+            snapshot.feature_statuses = nuraloumi_shell::feature_status::snapshot_system();
+        }
         ControlCenterTab::Media => refresh_media_snapshot(snapshot),
         ControlCenterTab::Notifications => refresh_notification_snapshot(snapshot),
         ControlCenterTab::Network | ControlCenterTab::Display | ControlCenterTab::System => {}
@@ -4117,6 +4193,61 @@ fn next_value(args: &mut impl Iterator<Item = String>, option: &str) -> Result<S
 #[cfg(test)]
 mod tests {
     #[test]
+    fn osk_opt_in_hit_is_touch_sized_and_obeys_side() {
+        use super::*;
+        let snapshot = FixtureSnapshot::default();
+        let mut config = ShellConfig::default();
+        let search = PanelSearchView {
+            osk_state: Some(OskState::Hidden),
+            ..PanelSearchView::default()
+        };
+        let make = |config: &ShellConfig| {
+            build_panel_scene(
+                &snapshot,
+                config,
+                &search,
+                (1366, config.panel_height, 1),
+                RenderTheme::dark(),
+            )
+        };
+        assert!(make(&config).hits.iter().all(|hit| hit.item_id != "osk"));
+        config.panel.osk.enabled = true;
+        assert!(make(&config).hits.iter().all(|hit| hit.item_id != "osk"));
+        config.panel.osk.show_icon = true;
+        config.panel.osk.slot = nuraloumi_shell::OskSlot::Left;
+        let left = make(&config);
+        let left_osk = left.hits.iter().find(|hit| hit.item_id == "osk").unwrap();
+        let left_search = left
+            .hits
+            .iter()
+            .find(|hit| hit.item_id == "search")
+            .unwrap();
+        assert!(left_osk.rect.width >= 48.0);
+        assert!(left_osk.rect.height >= 48.0);
+        assert!(left_osk.rect.right() <= left_search.rect.x);
+        config.panel.osk.slot = nuraloumi_shell::OskSlot::Right;
+        let right = make(&config);
+        let right_osk = right.hits.iter().find(|hit| hit.item_id == "osk").unwrap();
+        let right_search = right
+            .hits
+            .iter()
+            .find(|hit| hit.item_id == "search")
+            .unwrap();
+        assert!(right_osk.rect.x >= right_search.rect.right());
+    }
+
+    #[test]
+    fn osk_invalid_height_is_rejected_at_shell_validation() {
+        use super::*;
+        let mut config = ShellConfig::default();
+        config.panel.osk.enabled = true;
+        config.panel.osk.height_px = 119;
+        assert!(config.validate().unwrap_err().contains("height_px"));
+        config.panel.osk.height_px = 480;
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
     fn menu_height_stays_within_panel_exclusive_zone() {
         assert_eq!(super::bounded_menu_height(800, 48), 720);
         assert_eq!(super::bounded_menu_height(240, 48), 176);
@@ -4542,6 +4673,7 @@ mod tests {
         let search = PanelSearchView {
             query: "term".into(),
             focused: true,
+            osk_state: None,
         };
         let scene = build_panel_scene(
             &snapshot,

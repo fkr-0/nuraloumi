@@ -10,6 +10,13 @@ launcher_fullscreen = false
 reduced_motion = false
 
 [panel]
+# Optional Wayland keyboard; off until wvkbd-mobintl is packaged and enabled.
+[panel.osk]
+enabled = false
+show_icon = false
+slot = "right" # left | right panel slot (not OSK docking)
+height_px = 240
+
 [[panel.quick_launch]]
 label = "Term"
 glyph = ""

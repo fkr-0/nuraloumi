@@ -71,6 +71,32 @@ desktop = "org.gnome.Nautilus.desktop"
 Provider intervals, cache seconds and process count must be positive.
 Quick launch is bounded to 16 entries. Each slot requires a nonempty
 single-line label and exactly one of `command` or `desktop`.
+
+### Optional on-screen keyboard (OSK)
+
+`[panel.osk]` is disabled and its panel icon hidden by default. The optional
+`wvkbd-mobintl` executable must be installed separately for the target's
+ARMv7-musl ABI. The panel starts only that executable, with the typed `-H`
+pixel-height argument; no configured shell command is evaluated.
+
+```toml
+[panel.osk]
+enabled = true
+show_icon = true
+slot = "right" # or "left": position of the PANEL icon
+height_px = 240 # valid: 120..480
+```
+
+The keyboard itself docks at the bottom of the compositor output according
+to this wvkbd variant. Left/right *keyboard docking* and arbitrary top
+positioning are not exposed: the checked upstream interface only guarantees
+height (`-H`) and landscape height (`-L`), not those placements. The icon
+does not imply the optional executable, virtual-keyboard-v1 protocol, or
+physical typing has been qualified. Physical SL101 acceptance requires
+packaging, compositor-protocol verification and attended touch/typing tests.
+
+The panel controls only its own child process: SIGUSR1 hides it and SIGUSR2
+shows it. Disabling the feature leaves the physical slider keyboard intact.
 Desktop IDs cannot contain slash characters. Configuration commands are
 data, not execution authority: consuming surfaces must use bounded execution.
 

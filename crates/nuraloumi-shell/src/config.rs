@@ -121,6 +121,49 @@ impl Default for ResourcesProviderConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct PanelConfig {
     pub quick_launch: Vec<QuickLaunchSlot>,
+    pub osk: OskConfig,
+}
+
+/// wvkbd-mobintl is an optional, separately installed Wayland client.
+/// This intentionally does not accept an arbitrary command or arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OskConfig {
+    pub enabled: bool,
+    pub show_icon: bool,
+    pub slot: OskSlot,
+    pub height_px: u16,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OskSlot {
+    #[default]
+    Right,
+    Left,
+}
+
+impl Default for OskConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            show_icon: false,
+            slot: OskSlot::Right,
+            height_px: 240,
+        }
+    }
+}
+
+impl OskConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if !(120..=480).contains(&self.height_px) {
+            return Err("panel.osk.height_px must be between 120 and 480".into());
+        }
+        if self.show_icon && !self.enabled {
+            return Err("panel.osk.show_icon requires enabled = true".into());
+        }
+        Ok(())
+    }
 }
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]

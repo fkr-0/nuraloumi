@@ -18,14 +18,16 @@ pub use nuraloumi_core::{
 
 mod config;
 pub mod favorites;
+pub mod feature_status;
 pub mod glyphs;
 pub use glyphs::{default_glyph_resolver, GlyphStyle, GlyphTable};
 pub mod ipc;
 mod keybindings;
+pub mod osk;
 pub mod surface_catalog;
 pub mod toast;
 mod window_adapter;
-pub use config::{PanelConfig, ProviderConfig, QuickLaunchSlot, SurfaceConfig};
+pub use config::{OskConfig, OskSlot, PanelConfig, ProviderConfig, QuickLaunchSlot, SurfaceConfig};
 pub use keybindings::{
     dispatch_keybinding, ActionSpec as KeybindingActionSpec, BindingOverride, BindingScope,
     BindingSource, BindingView, KeyStroke, KeybindingConfig, KeybindingDump, KeybindingRegistry,
@@ -666,6 +668,7 @@ impl ShellConfig {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        self.panel.osk.validate()?;
         if self.config_version > 1 {
             return Err(format!(
                 "unsupported config_version {}; expected 0 or 1",
@@ -1475,6 +1478,8 @@ pub struct FixtureSnapshot {
     #[serde(default)]
     pub notification_history: Vec<NotificationHistoryEntry>,
     #[serde(default)]
+    pub feature_statuses: Vec<feature_status::FeatureStatus>,
+    #[serde(default)]
     pub wifi_networks: Vec<WifiNetworkEntry>,
     #[serde(default)]
     pub bluetooth_devices: Vec<BluetoothDeviceEntry>,
@@ -1541,6 +1546,7 @@ impl Default for FixtureSnapshot {
             media_player: None,
             notifications: default_notifications_value(),
             notification_history: Vec::new(),
+            feature_statuses: Vec::new(),
             wifi_networks: vec![
                 WifiNetworkEntry {
                     ssid: "Lab Wi-Fi".into(),
@@ -1707,6 +1713,7 @@ pub enum ControlCenterTab {
     Display,
     System,
     Notifications,
+    FeaturesServices,
 }
 
 impl ControlCenterTab {
@@ -1717,6 +1724,7 @@ impl ControlCenterTab {
             Self::Display => "display",
             Self::System => "system",
             Self::Notifications => "notifications",
+            Self::FeaturesServices => "features-services",
         }
     }
 
@@ -1727,6 +1735,7 @@ impl ControlCenterTab {
             "display" | "brightness" => Ok(Self::Display),
             "system" | "power" => Ok(Self::System),
             "notifications" | "notification" | "notices" => Ok(Self::Notifications),
+            "features-services" | "features" | "services" => Ok(Self::FeaturesServices),
             other => Err(format!("unknown control-center tab {other:?}")),
         }
     }
@@ -2200,6 +2209,7 @@ pub fn build_control_center_menu(snapshot: &FixtureSnapshot, tab: ControlCenterT
         ControlCenterTab::Display,
         ControlCenterTab::System,
         ControlCenterTab::Notifications,
+        ControlCenterTab::FeaturesServices,
     ] {
         let selected = candidate == tab;
         let label = match candidate {
@@ -2208,6 +2218,7 @@ pub fn build_control_center_menu(snapshot: &FixtureSnapshot, tab: ControlCenterT
             ControlCenterTab::Display => "Display",
             ControlCenterTab::System => "System",
             ControlCenterTab::Notifications => "Notifications",
+            ControlCenterTab::FeaturesServices => "Features & Services",
         };
         items.push(custom_action(
             &format!("control.tab.{}", candidate.as_str()),
@@ -2224,6 +2235,7 @@ pub fn build_control_center_menu(snapshot: &FixtureSnapshot, tab: ControlCenterT
     }
 
     match tab {
+        ControlCenterTab::FeaturesServices => {}
         ControlCenterTab::Media => {
             let available = snapshot.audio.available();
             items.push(section("control.media.now-playing", "Now playing"));
@@ -2438,6 +2450,23 @@ pub fn build_control_center_menu(snapshot: &FixtureSnapshot, tab: ControlCenterT
         }
     }
 
+    if tab == ControlCenterTab::FeaturesServices {
+        items.push(section("control.features.heading", "Features & Services"));
+        if snapshot.feature_statuses.is_empty() {
+            items.push(status(
+                "control.features.unknown",
+                "Status unavailable",
+                "No system inventory collected; status unknown",
+            ));
+        }
+        for feature in &snapshot.feature_statuses {
+            items.push(status(
+                &format!("control.features.{}", feature.id),
+                &feature.label,
+                &feature.detail(),
+            ));
+        }
+    }
     MenuModel {
         id: "control-center".into(),
         title: "Control Center".into(),
@@ -5405,11 +5434,96 @@ after_one_shot_action = true
             ControlCenterTab::Display,
             ControlCenterTab::System,
             ControlCenterTab::Notifications,
+            ControlCenterTab::FeaturesServices,
         ] {
             build_control_center_menu(&snapshot, tab)
                 .validate()
                 .expect("control-center tab validates");
         }
+    }
+
+    #[test]
+    fn control_center_features_are_read_only_and_never_infer_qualification() {
+        use feature_status::{Evidence, FeatureStatus};
+        let mut snapshot = FixtureSnapshot::default();
+        let unknown = build_control_center_menu(&snapshot, ControlCenterTab::FeaturesServices);
+        assert!(unknown
+            .items
+            .iter()
+            .any(|item| item.id == "control.features.unknown"));
+        snapshot.feature_statuses = vec![
+            FeatureStatus {
+                id: "slider".into(),
+                label: "Slider notifications".into(),
+                installed: Evidence::Yes,
+                configured: Evidence::No,
+                running: Evidence::No,
+                hardware_qualified: Evidence::Unknown,
+            },
+            FeatureStatus {
+                id: "notification-daemon".into(),
+                label: "Notification daemon".into(),
+                installed: Evidence::Yes,
+                configured: Evidence::Yes,
+                running: Evidence::Yes,
+                hardware_qualified: Evidence::Unknown,
+            },
+            FeatureStatus {
+                id: "onscreen-keyboard".into(),
+                label: "On-screen keyboard".into(),
+                installed: Evidence::No,
+                configured: Evidence::Unknown,
+                running: Evidence::Unknown,
+                hardware_qualified: Evidence::Unknown,
+            },
+        ];
+        let menu = build_control_center_menu(&snapshot, ControlCenterTab::FeaturesServices);
+        menu.validate().expect("valid status-only menu");
+        for item in menu
+            .items
+            .iter()
+            .filter(|item| item.id.starts_with("control.features."))
+        {
+            assert!(
+                item.action.is_none(),
+                "feature rows must never execute actions"
+            );
+        }
+        let slider = menu
+            .items
+            .iter()
+            .find(|item| item.id == "control.features.slider")
+            .unwrap();
+        assert!(slider.subtitle.as_deref().unwrap().contains("Enabled: no"));
+        assert!(slider
+            .subtitle
+            .as_deref()
+            .unwrap()
+            .contains("Hardware: unknown"));
+        let running = menu
+            .items
+            .iter()
+            .find(|item| item.id == "control.features.notification-daemon")
+            .unwrap();
+        assert!(running
+            .subtitle
+            .as_deref()
+            .unwrap()
+            .contains("Running: yes"));
+        let unavailable = menu
+            .items
+            .iter()
+            .find(|item| item.id == "control.features.onscreen-keyboard")
+            .unwrap();
+        assert!(unavailable
+            .subtitle
+            .as_deref()
+            .unwrap()
+            .contains("Installed: no"));
+        assert_eq!(
+            ControlCenterTab::parse("features").unwrap(),
+            ControlCenterTab::FeaturesServices
+        );
     }
 
     #[test]
