@@ -43,7 +43,16 @@ class BrowserMigrationContract(unittest.TestCase):
         self.assertIn('g_source_remove(engine->media_probe_source)', engine)
         self.assertIn('media_probe_script, -1, "nura-media-c2", NULL, engine->media_probe_cancel', engine)
         self.assertIn('engine.media_probe_cancel = g_cancellable_new()', engine)
-        self.assertIn('g_cancellable_cancel(engine->media_probe_cancel)', engine)
+        cleanup = engine.split('cleanup_engine(NuraBrowserEngine *engine)', 1)[1].split('\nint\nnurabrowser_engine_run', 1)[0]
+        self.assertLess(cleanup.index('g_source_remove(engine->media_probe_source)'),
+                        cleanup.index('g_cancellable_cancel(engine->media_probe_cancel)'))
+        self.assertLess(cleanup.index('g_cancellable_cancel(engine->media_probe_cancel)'),
+                        cleanup.index('nurabrowser_nav_shutdown(&engine->context)'))
+        self.assertLess(cleanup.index('g_signal_handlers_disconnect_by_data(engine->wpe_view, engine)'),
+                        cleanup.index('nurabrowser_nav_shutdown(&engine->context)'))
+        self.assertLess(cleanup.index('g_signal_handlers_disconnect_by_data(engine->display, engine)'),
+                        cleanup.index('nurabrowser_nav_shutdown(&engine->context)'))
+        self.assertIn('g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)', engine)
         self.assertIn('g_clear_object(&engine->media_probe_cancel)', engine)
         self.assertIn('sanitize_media_probe_json(json)', engine)
         self.assertIn('json_object_get_size(object)', engine)
