@@ -14,6 +14,23 @@ test -d /work/components/nura-browser-engine
 test -d /out
 test ! -e /out/stage
 case "${CI_WPE_RESUME:-0}" in 0|1) ;; *) echo 'invalid resume mode' >&2; exit 2 ;; esac
+case "${CI_WPE_MEDIA:-0}" in 0|1) ;; *) echo 'invalid media mode' >&2; exit 2 ;; esac
+case "${CI_WPE_GPU_GBM:-0}" in 0|1) ;; *) echo 'invalid GPU GBM mode' >&2; exit 2 ;; esac
+if [ "${CI_WPE_MEDIA:-0}" = 1 ] && [ "${CI_WPE_RESUME:-0}" = 1 ]; then
+  echo 'media builds require a fresh isolated /out, not the video-disabled Ninja cache' >&2
+  exit 2
+fi
+if [ "${CI_WPE_GPU_GBM:-0}" = 1 ] && [ "${CI_WPE_RESUME:-0}" = 1 ]; then
+  echo 'GBM renderpath candidate requires a fresh isolated /out, not a texture-renderer Ninja cache' >&2
+  exit 2
+fi
+if [ "${CI_WPE_GPU_GBM:-0}" = 1 ]; then
+  target_gbm=ON
+  target_libdrm=ON
+else
+  target_gbm=OFF
+  target_libdrm=OFF
+fi
 
 # Build on the target libc/ISA rather than mixing glibc and musl development
 # sysroots. Dependencies are explicit; hosted Arm64 must pass native AArch32 preflight.
@@ -25,6 +42,17 @@ apk add --no-cache \
   libpng-dev sqlite-dev libwebp-dev zlib-dev freetype-dev \
   json-glib-dev wayland-dev wayland-protocols mesa-dev libdrm-dev \
   gettext-dev libseccomp-dev bubblewrap xdg-dbus-proxy
+if [ "${CI_WPE_MEDIA:-0}" = 1 ]; then
+  apk add --no-cache gstreamer-dev gst-plugins-base-dev gst-plugins-good \
+    gst-plugins-bad gst-libav gst-plugins-base
+  media_video=ON
+  media_audio=ON
+  media_gstreamer=ON
+else
+  media_video=OFF
+  media_audio=OFF
+  media_gstreamer=OFF
+fi
 
 mkdir -p /out/src /out/build /out/stage
 printf '%s  %s\n' \
@@ -48,21 +76,22 @@ else
   test ! -e /out/src/wpewebkit-2.54.2
   tar -xJf /work/target/wpe-source/wpewebkit-2.54.2.tar.xz -C /out/src
 
-# WPE 2.54.2 uses DRM_FORMAT_XRGB8888 in the WPEPlatform Wayland DMA-BUF
-# backing-store path even when USE_LIBDRM=OFF, but this translation unit does
-# not include the UAPI fourcc definitions in that configuration. Keep libdrm
-# disabled for the target runtime and make the compile-time dependency explicit.
+# Legacy USE_LIBDRM=OFF needs a missing fourcc include in the WPEPlatform
+# backing store. The opt-in USE_GBM=ON / USE_LIBDRM=ON source path already has
+# the proper include and intentionally receives no fallback source rewrite.
 python3 - <<'PY'
+import os
 from pathlib import Path
 
 source = Path("/out/src/wpewebkit-2.54.2/Source/WebKit/UIProcess/wpe/AcceleratedBackingStore.cpp")
-text = source.read_text()
-needle = '#elif USE(LIBDRM)\n#include <drm_fourcc.h>\n'
-replacement = '#else\n#include <libdrm/drm_fourcc.h>\n'
-if replacement not in text:
-    if needle not in text:
-        raise SystemExit(f"unexpected WPE 2.54.2 source layout: {source}")
-    source.write_text(text.replace(needle, replacement, 1))
+if os.environ.get("CI_WPE_GPU_GBM", "0") != "1":
+    text = source.read_text()
+    needle = '#elif USE(LIBDRM)\n#include <drm_fourcc.h>\n'
+    replacement = '#else\n#include <libdrm/drm_fourcc.h>\n'
+    if replacement not in text:
+        if needle not in text:
+            raise SystemExit(f"unexpected WPE 2.54.2 source layout: {source}")
+        source.write_text(text.replace(needle, replacement, 1))
 
 # Link the Alpine gettext and Bubblewrap dependencies on the final shared target.
 cmake = source.parents[2] / "CMakeLists.txt"
@@ -100,8 +129,8 @@ cmake -S /out/src/wpewebkit-2.54.2 -B /out/build/webkit -G Ninja \
   -DENABLE_WPE_PLATFORM=ON -DENABLE_WPE_PLATFORM_WAYLAND=ON \
   -DENABLE_WPE_PLATFORM_HEADLESS=ON -DENABLE_WPE_PLATFORM_DRM=OFF \
   -DENABLE_WPE_LEGACY_API=OFF -DENABLE_BUBBLEWRAP_SANDBOX=ON \
-  -DENABLE_GPU_PROCESS=OFF -DUSE_GBM=OFF -DUSE_LIBDRM=OFF \
-  -DENABLE_VIDEO=OFF -DENABLE_WEB_AUDIO=OFF -DENABLE_WEBGL=OFF -DUSE_GSTREAMER=OFF \
+  -DENABLE_GPU_PROCESS=OFF -DUSE_GBM="$target_gbm" -DUSE_LIBDRM="$target_libdrm" \
+  -DENABLE_VIDEO="$media_video" -DENABLE_WEB_AUDIO="$media_audio" -DENABLE_WEBGL=OFF -DUSE_GSTREAMER="$media_gstreamer" \
   -DENABLE_MEDIA_STREAM=OFF -DENABLE_MEDIA_RECORDER=OFF \
   -DENABLE_INTROSPECTION=OFF -DENABLE_DOCUMENTATION=OFF \
   -DENABLE_SPELLCHECK=OFF -DENABLE_SPEECH_SYNTHESIS=OFF \
@@ -115,6 +144,22 @@ grep -Fx 'CMAKE_SYSTEM_PROCESSOR:INTERNAL=armv7l' /out/build/webkit/CMakeCache.t
   echo 'WPE CMake did not select the ARMv7 target processor' >&2
   exit 2
 }
+if [ "${CI_WPE_GPU_GBM:-0}" = 1 ]; then
+  for feature in USE_GBM USE_LIBDRM; do
+    grep -Fx "$feature:BOOL=ON" /out/build/webkit/CMakeCache.txt >/dev/null || {
+      echo "GBM candidate did not enable required $feature" >&2
+      exit 2
+    }
+  done
+fi
+if [ "${CI_WPE_MEDIA:-0}" = 1 ]; then
+  for feature in ENABLE_VIDEO ENABLE_WEB_AUDIO USE_GSTREAMER; do
+    grep -Fx "$feature:BOOL=ON" /out/build/webkit/CMakeCache.txt >/dev/null || {
+      echo "media feature was not enabled: $feature" >&2
+      exit 2
+    }
+  done
+fi
 grep -Fx 'USE_MIMALLOC:BOOL=ON' /out/build/webkit/CMakeCache.txt >/dev/null || {
   echo 'WPE CMake did not select the ARMv7 mimalloc backend' >&2
   exit 2
@@ -153,6 +198,8 @@ test -x /out/stage/usr/libexec/nuraloumi/browser/libexec/WPENetworkProcess
   echo 'upstream_wpewebkit=2.54.2'
   echo 'target=armv7-unknown-linux-musleabihf'
   echo 'runtime_qualification=UNQUALIFIED'
+  echo "media_build_requested=${CI_WPE_MEDIA:-0}"
+  echo "gpu_gbm_build_requested=${CI_WPE_GPU_GBM:-0}"
   echo 'device_deployment=FORBIDDEN'
   echo 'missing=transitive_elf_dlopen_sandbox_real_pixels'
 } > /out/CANDIDATE-ONLY.txt

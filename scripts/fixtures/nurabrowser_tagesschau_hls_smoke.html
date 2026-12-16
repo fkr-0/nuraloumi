@@ -21,6 +21,23 @@
   const started = performance.now();
   let callbacks = 0;
   let lastError = "";
+  const pendingBeacons = [];
+  const mediaEvents = {};
+  let lastEvent = "none";
+  let lastEventAt = 0;
+  // Distinguish a network/playlist stall from an HTMLMediaElement that is
+  // still decoding while its WebKit/WPE presentation surface remains black.
+  for (const name of ["loadstart", "loadedmetadata", "loadeddata", "canplay",
+                      "playing", "waiting", "stalled", "suspend", "progress",
+                      "emptied", "seeking", "seeked", "ended", "error"]) {
+    video.addEventListener(name, () => {
+      mediaEvents[name] = (mediaEvents[name] || 0) + 1;
+      lastEvent = name;
+      lastEventAt = (performance.now() - started) / 1000;
+    });
+  }
+  const rangeEnd = ranges => ranges?.length
+    ? ranges.end(ranges.length - 1).toFixed(2) : "none";
   const frameCallback = typeof video.requestVideoFrameCallback === "function";
   if (frameCallback) {
     const onFrame = () => {
@@ -36,16 +53,31 @@
     const quality = video.getVideoPlaybackQuality?.();
     const fields = {
       wall: Math.round((performance.now() - started) / 1000),
-      time: video.currentTime.toFixed(2),
+      time: Number.isFinite(video.currentTime)
+        ? video.currentTime.toFixed(2) : "unavailable",
       frames: String(callbacks),
       total: String(quality?.totalVideoFrames ?? -1),
       dropped: String(quality?.droppedVideoFrames ?? -1),
       width: String(video.videoWidth),
       height: String(video.videoHeight),
       ready: String(video.readyState),
+      network: String(video.networkState),
+      buffered: rangeEnd(video.buffered),
+      seekable: rangeEnd(video.seekable),
+      ahead: video.buffered?.length && Number.isFinite(video.currentTime)
+        ? (video.buffered.end(video.buffered.length - 1) - video.currentTime).toFixed(2)
+        : "none",
       paused: String(video.paused),
+      seeking: String(video.seeking),
+      ended: String(video.ended),
       vfc: String(frameCallback),
-      canplay: video.canPlayType("application/vnd.apple.mpegurl"),
+      canplay: typeof video.canPlayType === "function"
+        ? video.canPlayType("application/vnd.apple.mpegurl") : "unavailable",
+      lastEvent: lastEvent + "@" + lastEventAt.toFixed(1),
+      waiting: String(mediaEvents.waiting || 0),
+      stalled: String(mediaEvents.stalled || 0),
+      progress: String(mediaEvents.progress || 0),
+      playing: String(mediaEvents.playing || 0),
       error: lastError || "none"
     };
     status.textContent = Object.entries(fields)
@@ -53,9 +85,22 @@
     // The private loopback HTTP server logs each heartbeat. A 404 is expected;
     // playback must be judged from decoded frames, currentTime and screenshots.
     const beacon = new Image();
+    pendingBeacons.push(beacon);
+    if (pendingBeacons.length > 32) pendingBeacons.shift();
     beacon.src = "/heartbeat?" + new URLSearchParams(fields);
   };
-  video.play().catch(error => { lastError = error.name; });
+  if (typeof video.play !== "function") {
+    lastError = "play-unavailable";
+  } else {
+    try {
+      const result = video.play();
+      if (result && typeof result.catch === "function") {
+        result.catch(error => { lastError = error.name || "play-rejected"; });
+      }
+    } catch (error) {
+      lastError = "play-threw:" + (error.name || "unknown");
+    }
+  }
   summary();
   setInterval(summary, 2000);
 })();

@@ -13,6 +13,7 @@
 #include <glib/gstdio.h>
 #include <signal.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -28,6 +29,7 @@ typedef struct {
     guint sigint_source;
     guint sigterm_source;
     guint timer_source;
+    guint media_probe_source;
     WPEView *wpe_view;       /* Borrowed: owned by context.view. */
     WPEDisplay *display;     /* Borrowed: owned by WPEView. */
 } NuraBrowserEngine;
@@ -41,6 +43,120 @@ static gboolean on_load_failed(WebKitWebView *view, WebKitLoadEvent stage,
                                const char *uri, GError *error, gpointer user_data);
 static void on_load_changed(WebKitWebView *view, WebKitLoadEvent stage,
                             gpointer user_data);
+
+/* WPE 2.54's GStreamer WebCodecs decoder can crash on some ARMv7 media
+ * capability probes (VideoDecoder.isConfigSupported -> gst_caps_set_simple).
+ * Keep the workaround opt-in until a matching WebKit/GStreamer fix lands;
+ * ordinary HTML video, MSE and HLS must remain available. */
+static gboolean
+configure_webcodecs_compatibility(WebKitWebView *view, GError **error)
+{
+    const char *disable_video = g_getenv("NURA_DISABLE_WEB_CODECS_VIDEO");
+    if (!disable_video || g_strcmp0(disable_video, "0") == 0)
+        return TRUE;
+    if (g_strcmp0(disable_video, "1") != 0) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                            "NURA_DISABLE_WEB_CODECS_VIDEO must be 0 or 1");
+        return FALSE;
+    }
+
+    g_autoptr(WebKitFeatureList) features = webkit_settings_get_all_features();
+    WebKitFeature *video = features ?
+        webkit_feature_list_find(features, "WebCodecsVideo") : NULL;
+    WebKitSettings *settings = webkit_web_view_get_settings(view);
+    if (!video || !settings) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+                            "WPE does not expose the WebCodecsVideo feature");
+        return FALSE;
+    }
+    webkit_settings_set_feature_enabled(settings, video, FALSE);
+    if (webkit_settings_get_feature_enabled(settings, video)) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                            "WebCodecsVideo could not be disabled");
+        return FALSE;
+    }
+    g_message("NuraBrowser: WebCodecsVideo disabled for ARMv7 media compatibility");
+    return TRUE;
+}
+
+/* Opt-in, bounded, metadata-only HTMLMediaElement diagnostics. No URL, title,
+ * page text, resource name or error message is ever serialized. The numeric
+ * frame counter deliberately remains null when the browser lacks its API. */
+static const char media_probe_script[] =
+    "(() => { const v=document.querySelector('video');"
+    "const m=typeof MediaSource !== 'undefined';"
+    "const codec='video/mp4; codecs=\"avc1.42E01E, mp4a.40.2\"';"
+    "const h=v ? v.canPlayType('application/vnd.apple.mpegurl') : '';"
+    "const f=v && v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : null;"
+    "const b=v && v.buffered ? v.buffered.length : 0;"
+    "if(v && !v.__nuraC2){v.__nuraC2={playing:false,stalled:false};"
+    "v.addEventListener('playing',()=>v.__nuraC2.playing=true);"
+    "v.addEventListener('stalled',()=>v.__nuraC2.stalled=true);"
+    "v.addEventListener('error',()=>v.__nuraC2.error=true)}"
+    "if(!window.__nuraC2Rejection){window.__nuraC2Rejection={rejected:false};"
+    "addEventListener('unhandledrejection',e=>{if(e.reason &&"
+    "(e.reason.name==='NotAllowedError'||e.reason.name==='NotSupportedError'))"
+    "window.__nuraC2Rejection.rejected=true})}"
+    "return JSON.stringify({videoCount:document.querySelectorAll('video').length,"
+    "monotonicMs:Math.round(performance.now()),mse:m,"
+    "mseH264Aac:m ? MediaSource.isTypeSupported(codec) : false,"
+    "h264aac:v ? v.canPlayType(codec)!=='' : null,"
+    "nativeHls:h!=='',readyState:v ? v.readyState : null,"
+    "networkState:v ? v.networkState : null,"
+    "networkError:!!(v && v.networkState===3),"
+    "mediaError:!!(v && (v.error || v.__nuraC2.error)),"
+    "playRejected:window.__nuraC2Rejection.rejected,"
+    "stalled:!!(v && v.__nuraC2.stalled),"
+    "playingEvent:!!(v && v.__nuraC2.playing),"
+    "currentTime:v ? v.currentTime : null,"
+    "presentedFrames:f ? f.totalVideoFrames : null,"
+    "bufferedRanges:b,playing:!!(v && !v.paused && !v.ended),"
+    "paused:v ? v.paused : null,muted:v ? v.muted : null,"
+    "volume:v ? v.volume : null,duration:v ? v.duration : null,"
+    "videoWidth:v ? v.videoWidth : null,videoHeight:v ? v.videoHeight : null,"
+    "audioTrackCount:v && v.audioTracks ? v.audioTracks.length : null,"
+    "audioDecodedBytes:v && Number.isFinite(v.webkitAudioDecodedByteCount) ? v.webkitAudioDecodedByteCount : null,"
+    "bufferedAhead:v && b ? v.buffered.end(b-1)-v.currentTime : null,"
+    "iframeCount:document.querySelectorAll('iframe').length,"
+    "audioCount:document.querySelectorAll('audio').length})"
+    "})()";
+
+static void
+on_media_probe_result(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+    (void)user_data;
+    g_object_set_data(source, "nura-media-c2-pending", NULL);
+    g_autoptr(GError) error = NULL;
+    JSCValue *value = webkit_web_view_evaluate_javascript_finish(
+        WEBKIT_WEB_VIEW(source), result, &error);
+    if (!value) {
+        g_message("NURA_MEDIA_C2 {\"probeError\":true}");
+        return;
+    }
+    g_autofree char *json = jsc_value_to_string(value);
+    /* The script returns a finite, fixed-schema JSON record. Refuse oversized
+     * or multiline output even if the page monkey-patched an API. */
+    if (json && strlen(json) < 1024 && !strchr(json, '\n') &&
+        json[0] == '{')
+        g_message("NURA_MEDIA_C2 %s", json);
+    else
+        g_message("NURA_MEDIA_C2 {\"probeError\":true}");
+    g_object_unref(value);
+}
+
+static gboolean
+poll_media_probe(gpointer user_data)
+{
+    NuraBrowserEngine *engine = user_data;
+    if (!engine->context.view ||
+        g_object_get_data(G_OBJECT(engine->context.view), "nura-media-c2-pending"))
+        return G_SOURCE_CONTINUE;
+    g_object_set_data(G_OBJECT(engine->context.view), "nura-media-c2-pending", GINT_TO_POINTER(1));
+    webkit_web_view_evaluate_javascript(engine->context.view,
+        media_probe_script, -1, NULL, NULL, NULL,
+        on_media_probe_result, NULL);
+    return G_SOURCE_CONTINUE;
+}
 
 static void
 request_stop(NuraBrowserEngine *engine, int result)
@@ -63,6 +179,8 @@ activate_webkit_tab(WebKitWebView *old, WebKitWebView *next,
                     gpointer user_data, GError **error)
 {
     NuraBrowserEngine *engine = user_data;
+    if (!configure_webcodecs_compatibility(next, error))
+        return FALSE;
     WPEView *old_wpe = webkit_web_view_get_wpe_view(old);
     WPEView *new_wpe = webkit_web_view_get_wpe_view(next);
     if (!old_wpe || !new_wpe) {
@@ -298,6 +416,8 @@ control_socket_path(GError **error)
 static void
 cleanup_engine(NuraBrowserEngine *engine)
 {
+    if (engine->media_probe_source)
+        g_source_remove(engine->media_probe_source);
     if (engine->timer_source)
         g_source_remove(engine->timer_source);
     if (engine->sigterm_source)
@@ -382,6 +502,10 @@ nurabrowser_engine_run(const NuraBrowserOptions *options)
         g_printerr("nura-browser: WebKitWebView construction failed\n");
         goto done;
     }
+    if (!configure_webcodecs_compatibility(engine.context.view, &error)) {
+        g_printerr("nura-browser: media compatibility: %s\n", error->message);
+        goto done;
+    }
 
     engine.wpe_view = webkit_web_view_get_wpe_view(engine.context.view);
     if (!engine.wpe_view) {
@@ -424,6 +548,10 @@ nurabrowser_engine_run(const NuraBrowserOptions *options)
     if (options->exit_after_ms)
         engine.timer_source = g_timeout_add(options->exit_after_ms,
                                             on_ci_timeout, &engine);
+
+    /* Opt-in diagnostic only: fixed-schema metadata, never exposed via control IPC. */
+    if (g_strcmp0(g_getenv("NURABROWSER_HLS_PROBE_C2"), "1") == 0)
+        engine.media_probe_source = g_timeout_add_seconds(1, poll_media_probe, &engine);
 
     g_message("NuraBrowser: starting WPEPlatform '%s' (control %s)",
               options->platform, options->no_control ? "off" : "on");
