@@ -1,0 +1,972 @@
+Opt-in media texture, page-export and Wayland lifecycle diagnostics.
+No runtime behavior change unless explicitly enabled; readback is a separate switch.
+
+--- /dev/null
++++ b/Source/WTF/wtf/NuraPresentationTrace.h
+@@ -0,0 +1,136 @@
++// Opt-in diagnostics; no device-specific assumptions or runtime dependencies.
++#pragma once
++#include <atomic>
++#include <cstdarg>
++#include <cstdlib>
++#include <cstring>
++#include <glib.h>
++#include <glib-object.h>
++#include <unistd.h>
++#include <sys/stat.h>
++
++namespace NuraPresentation {
++inline bool flag(const char* name)
++{
++    const char* value = std::getenv(name);
++    return value && !std::strcmp(value, "1");
++}
++inline bool enabled()
++{
++    static const bool result = flag("NURA_PRESENTATION_TRACE");
++    return result;
++}
++inline bool readbackEnabled()
++{
++    static const bool result = flag("NURA_PRESENTATION_READBACK");
++    return enabled() && result;
++}
++// One process-local limit for metadata call sites and feedback admission.
++// Keep expensive pixel readbacks independently bounded.
++inline unsigned traceBudget()
++{
++    static const unsigned result = [] {
++        constexpr unsigned defaultBudget = 256;
++        constexpr unsigned maximumBudget = 65536;
++        const char* value = std::getenv("NURA_PRESENTATION_TRACE_BUDGET");
++        if (!value || !*value)
++            return defaultBudget;
++        unsigned budget = 0;
++        for (auto* p = value; *p; ++p) {
++            if (*p < '0' || *p > '9')
++                return defaultBudget;
++            unsigned digit = *p - '0';
++            if (budget > (maximumBudget - digit) / 10)
++                return defaultBudget;
++            budget = budget * 10 + digit;
++        }
++        return budget ? budget : defaultBudget;
++    }();
++    return result;
++}
++inline bool take(std::atomic<unsigned>& count, unsigned limit)
++{
++    auto old = count.load(std::memory_order_relaxed);
++    while (old < limit) {
++        if (count.compare_exchange_weak(old, old + 1, std::memory_order_relaxed))
++            return true;
++    }
++    return false;
++}
++inline unsigned long long nonce()
++{
++    static std::atomic<unsigned long long> counter { 0 };
++    return ++counter;
++}
++inline thread_local unsigned long long composition = 0;
++// Kernel-object identity only, not a frame, fence, or pixel receipt.
++// Compare while references remain live; inode reuse after release is possible.
++struct FDIdentity {
++    unsigned long long device { 0 }, inode { 0 };
++    bool valid { false };
++};
++inline FDIdentity fdIdentity(int fd)
++{
++    struct stat status { };
++    if (fd < 0 || fstat(fd, &status) || !status.st_ino)
++        return { };
++    return { static_cast<unsigned long long>(status.st_dev), static_cast<unsigned long long>(status.st_ino), true };
++}
++inline void recordCommit(GObject* buffer, unsigned long long commit)
++{
++    auto* value = g_new(guint64, 1);
++    *value = commit;
++    g_object_set_data_full(buffer, "nura-presentation-commit", value, g_free);
++}
++inline unsigned long long bufferCommit(GObject* buffer)
++{
++    if (!buffer)
++        return 0;
++    auto* value = static_cast<guint64*>(g_object_get_data(buffer, "nura-presentation-commit"));
++    return value ? *value : 0;
++}
++inline unsigned long long bufferFrame(GObject* buffer, bool increment = false)
++{
++    if (!buffer)
++        return 0;
++    auto* value = static_cast<guint64*>(g_object_get_data(buffer, "nura-presentation-frame"));
++    if (!value && increment) {
++        value = g_new0(guint64, 1);
++        g_object_set_data_full(buffer, "nura-presentation-frame", value, g_free);
++    }
++    if (!value)
++        return 0;
++    if (increment)
++        ++*value;
++    return *value;
++}
++inline void log(const char* event, const char* format, ...)
++{
++    va_list arguments;
++    va_start(arguments, format);
++    char* payload = g_strdup_vprintf(format, arguments);
++    va_end(arguments);
++    g_printerr("NURA_PRESENTATION event=%s mono_us=%lld pid=%ld thread=%p composition=%llu %s\n",
++        event, static_cast<long long>(g_get_monotonic_time()), static_cast<long>(getpid()),
++        static_cast<void*>(g_thread_self()), composition, payload);
++    g_free(payload);
++}
++inline void tracePlaneFD(const char* stage, unsigned long long surface, unsigned long long buffer, unsigned long long commit, unsigned plane, int fd)
++{
++    if (!enabled())
++        return;
++    static std::atomic<unsigned> count { 0 };
++    if (!take(count, traceBudget()))
++        return;
++    auto identity = fdIdentity(fd);
++    log("dmabuf_plane_identity", "stage=%s surface=%llu buffer=%llu commit=%llu plane=%u stat_ok=%d device=%llu inode=%llu",
++        stage, surface, buffer, commit, plane, identity.valid, identity.device, identity.inode);
++}
++}
++#define NURA_PRESENTATION_EVENT(event, ...) do { \
++    if (NuraPresentation::enabled()) { \
++        static std::atomic<unsigned> count { 0 }; \
++        if (NuraPresentation::take(count, NuraPresentation::traceBudget())) \
++            NuraPresentation::log(event, __VA_ARGS__); \
++    } \
++} while (false)
+--- /dev/null
++++ b/Source/WTF/wtf/NuraPresentationReadback.h
+@@ -0,0 +1,157 @@
++// GLES2 full-ROI oracle. A texture read is performed in its owning context.
++#pragma once
++#include "NuraPresentationTrace.h"
++#include <cstdint>
++#include <cstdio>
++#include <memory>
++#include <array>
++
++namespace NuraPresentation {
++struct ROI { int x, y, width, height; };
++struct Pixels {
++    const char* status { "unsupported_context" };
++    uint64_t hash { 14695981039346656037ULL };
++    uint64_t nonzeroRGB { 0 };
++    uint64_t count { 0 };
++    unsigned fbo { 0 };
++    unsigned minRed { 255 }, maxRed { 0 };
++    std::array<char, 65> sha256 { };
++};
++inline ROI configuredROI(int width, int height)
++{
++    auto* value = std::getenv("NURA_PRESENTATION_ROI");
++    if (!value)
++        return { 0, 0, width, height };
++    ROI roi { };
++    char trailing;
++    if (std::sscanf(value, "%d,%d,%d,%d%c", &roi.x, &roi.y, &roi.width, &roi.height, &trailing) != 4)
++        return { 0, 0, 0, 0 };
++    return roi;
++}
++struct DirectGL {
++    decltype(+glGetString) GetString = glGetString;
++    decltype(+glGetError) GetError = glGetError;
++    decltype(+glGetIntegerv) GetIntegerv = glGetIntegerv;
++    decltype(+glGetFramebufferAttachmentParameteriv) GetFramebufferAttachmentParameteriv = glGetFramebufferAttachmentParameteriv;
++    decltype(+glGenFramebuffers) GenFramebuffers = glGenFramebuffers;
++    decltype(+glBindFramebuffer) BindFramebuffer = glBindFramebuffer;
++    decltype(+glFramebufferTexture2D) FramebufferTexture2D = glFramebufferTexture2D;
++    decltype(+glCheckFramebufferStatus) CheckFramebufferStatus = glCheckFramebufferStatus;
++    decltype(+glPixelStorei) PixelStorei = glPixelStorei;
++    decltype(+glReadPixels) ReadPixels = glReadPixels;
++    decltype(+glDeleteFramebuffers) DeleteFramebuffers = glDeleteFramebuffers;
++};
++// GL is either GstGLFuncs or a thin adapter around the compositor GL entrypoints.
++// GLES3/desktop contexts require different pack/read framebuffer state: reject,
++// rather than accidentally overwrite a PBO or read the wrong framebuffer.
++template<typename GL> Pixels readRGBA(GL& gl, unsigned framebuffer, unsigned texture, ROI roi, int width, int height)
++{
++    Pixels result;
++    const auto* version = reinterpret_cast<const char*>(gl.GetString(GL_VERSION));
++    if (!version || std::strncmp(version, "OpenGL ES 2.", 12))
++        return result;
++    // The caller must provide actual storage extent, never a viewport estimate.
++    if (width <= 0 || height <= 0 || (!texture && !framebuffer)) {
++        result.status = "unknown_attachment_extent";
++        return result;
++    }
++    if (roi.x < 0 || roi.y < 0 || roi.width <= 0 || roi.height <= 0
++        || roi.width > width || roi.height > height || roi.x > width - roi.width || roi.y > height - roi.height
++        || static_cast<uint64_t>(roi.width) * roi.height > 1920ULL * 1080) {
++        result.status = "invalid_or_oversize_roi";
++        return result;
++    }
++    // Diagnostic-only GL error inspection consumes an existing error. Abort
++    // without changing bindings if one is present; never enable in normal runs.
++    if (gl.GetError() != GL_NO_ERROR) {
++        result.status = "preexisting_gl_error";
++        return result;
++    }
++    auto count = static_cast<size_t>(roi.width) * roi.height;
++    auto bytes = std::make_unique<uint8_t[]>(count * 4);
++    int previousFBO = 0, previousPack = 0;
++    gl.GetIntegerv(GL_FRAMEBUFFER_BINDING, &previousFBO);
++    gl.GetIntegerv(GL_PACK_ALIGNMENT, &previousPack);
++    unsigned temporaryFBO = 0;
++    if (texture) {
++        gl.GenFramebuffers(1, &temporaryFBO);
++        if (!temporaryFBO) {
++            result.status = "fbo_allocation_failed";
++            return result;
++        }
++        framebuffer = temporaryFBO;
++    }
++    result.fbo = framebuffer;
++    gl.BindFramebuffer(GL_FRAMEBUFFER, framebuffer);
++    if (texture)
++        gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
++    if (gl.CheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
++        gl.PixelStorei(GL_PACK_ALIGNMENT, 1);
++        gl.ReadPixels(roi.x, roi.y, roi.width, roi.height, GL_RGBA, GL_UNSIGNED_BYTE, bytes.get());
++        if (gl.GetError() == GL_NO_ERROR) {
++            result.status = "ok";
++            result.count = count;
++            auto* sha = g_compute_checksum_for_data(G_CHECKSUM_SHA256, bytes.get(), count * 4);
++            if (sha) {
++                std::memcpy(result.sha256.data(), sha, result.sha256.size());
++                g_free(sha);
++            }
++            for (size_t i = 0; i < count; ++i) {
++                auto* pixel = bytes.get() + i * 4;
++                result.nonzeroRGB += (pixel[0] || pixel[1] || pixel[2]);
++                if (pixel[0] < result.minRed)
++                    result.minRed = pixel[0];
++                if (pixel[0] > result.maxRed)
++                    result.maxRed = pixel[0];
++                for (unsigned c = 0; c < 4; ++c) {
++                    result.hash ^= pixel[c];
++                    result.hash *= 1099511628211ULL;
++                }
++            }
++        } else
++            result.status = "read_failed";
++    } else
++        result.status = "incomplete_fbo";
++    gl.PixelStorei(GL_PACK_ALIGNMENT, previousPack);
++    gl.BindFramebuffer(GL_FRAMEBUFFER, previousFBO);
++    if (temporaryFBO)
++        gl.DeleteFramebuffers(1, &temporaryFBO);
++    return result;
++}
++
++// Only read a known, currently bound TextureMapper color attachment.
++// GLES2 cannot infer texture storage extent from the viewport.
++inline Pixels readPaintRGBA(DirectGL& gl, unsigned framebuffer, unsigned expectedTexture, ROI roi, int width, int height)
++{
++    Pixels result;
++    if (!framebuffer || !expectedTexture || width <= 0 || height <= 0) {
++        result.status = "unknown_attachment_extent";
++        return result;
++    }
++    auto* version = reinterpret_cast<const char*>(gl.GetString(GL_VERSION));
++    if (!version || std::strncmp(version, "OpenGL ES 2.", 12))
++        return result;
++    if (gl.GetError() != GL_NO_ERROR) {
++        result.status = "preexisting_gl_error";
++        return result;
++    }
++    GLint binding = 0, type = 0, name = 0, level = -1;
++    gl.GetIntegerv(GL_FRAMEBUFFER_BINDING, &binding);
++    if (static_cast<unsigned>(binding) != framebuffer) {
++        result.status = "unidentified_paint_target";
++        return result;
++    }
++    gl.GetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &type);
++    if (gl.GetError() != GL_NO_ERROR || type != GL_TEXTURE) {
++        result.status = "unidentified_paint_target";
++        return result;
++    }
++    gl.GetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &name);
++    gl.GetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL, &level);
++    if (gl.GetError() != GL_NO_ERROR || static_cast<unsigned>(name) != expectedTexture || level != 0) {
++        result.status = "unidentified_paint_target";
++        return result;
++    }
++    return readRGBA(gl, framebuffer, 0, roi, width, height);
++}
++}
+--- /dev/null
++++ b/Source/WebCore/platform/graphics/gstreamer/NuraGstPresentationTrace.h
+@@ -0,0 +1,254 @@
++// Called with the actual retained video sample in the WebProcess streaming thread.
++#pragma once
++#include "../../../../WTF/wtf/NuraPresentationReadback.h"
++#include <gst/gl/gstglfuncs.h>
++#include <gst/gl/gl.h>
++#include <gst/video/video.h>
++
++namespace NuraPresentation {
++// Read L8 planes by sampling, not by attaching a non-renderable format.
++// Diagnostic only. Restore every GL state changed here; never change input
++// texture parameters or infer RGB video blackness from plane intensity.
++inline Pixels sampleLuminance(GstGLFuncs& gl, unsigned source, int width, int height)
++{
++    Pixels result;
++    result.status = "luma_sampler_unsupported";
++    const auto* version = reinterpret_cast<const char*>(gl.GetString(GL_VERSION));
++    if (!version || std::strncmp(version, "OpenGL ES 2.", 12) || !source
++        || width <= 0 || height <= 0 || static_cast<uint64_t>(width) * height > 1920ULL * 1080)
++        return result;
++    if (gl.GetError() != GL_NO_ERROR) {
++        result.status = "preexisting_gl_error";
++        return result;
++    }
++    GLint program = 0, fbo = 0, arrayBuffer = 0, active = 0, texture = 0;
++    GLint viewport[4], maxAttribs = 0;
++    GLboolean mask[4];
++    gl.GetIntegerv(GL_CURRENT_PROGRAM, &program);
++    if (program) {
++        GLint deleted = 0;
++        gl.GetProgramiv(program, GL_DELETE_STATUS, &deleted);
++        if (deleted)
++            return result; // Switching programs would finalize deletion.
++    }
++    gl.GetIntegerv(GL_FRAMEBUFFER_BINDING, &fbo);
++    gl.GetIntegerv(GL_ARRAY_BUFFER_BINDING, &arrayBuffer);
++    gl.GetIntegerv(GL_ACTIVE_TEXTURE, &active);
++    gl.GetIntegerv(GL_VIEWPORT, viewport);
++    gl.GetBooleanv(GL_COLOR_WRITEMASK, mask);
++    gl.GetIntegerv(GL_MAX_VERTEX_ATTRIBS, &maxAttribs);
++    if (maxAttribs <= 0)
++        return result;
++    GLuint attr = maxAttribs - 1;
++    GLint attrEnabled, attrSize, attrType, attrNormalized, attrStride, attrBuffer;
++    void* attrPointer = nullptr;
++    gl.GetVertexAttribiv(attr, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &attrEnabled);
++    gl.GetVertexAttribiv(attr, GL_VERTEX_ATTRIB_ARRAY_SIZE, &attrSize);
++    gl.GetVertexAttribiv(attr, GL_VERTEX_ATTRIB_ARRAY_TYPE, &attrType);
++    gl.GetVertexAttribiv(attr, GL_VERTEX_ATTRIB_ARRAY_NORMALIZED, &attrNormalized);
++    gl.GetVertexAttribiv(attr, GL_VERTEX_ATTRIB_ARRAY_STRIDE, &attrStride);
++    gl.GetVertexAttribiv(attr, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &attrBuffer);
++    gl.GetVertexAttribPointerv(attr, GL_VERTEX_ATTRIB_ARRAY_POINTER, &attrPointer);
++    const GLenum caps[] = { GL_BLEND, GL_SCISSOR_TEST, GL_DEPTH_TEST, GL_STENCIL_TEST,
++        GL_CULL_FACE, GL_DITHER, GL_SAMPLE_COVERAGE, GL_SAMPLE_ALPHA_TO_COVERAGE,
++        GL_POLYGON_OFFSET_FILL };
++    GLboolean enabledCaps[sizeof(caps) / sizeof(caps[0])];
++    for (size_t i = 0; i < sizeof(caps) / sizeof(caps[0]); ++i)
++        enabledCaps[i] = gl.IsEnabled(caps[i]);
++    gl.ActiveTexture(GL_TEXTURE0);
++    gl.GetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
++
++    GLuint vs = 0, fs = 0, p = 0, scratchTexture = 0, scratchFBO = 0, vbo = 0;
++    auto compile = [&](GLenum type, const char* text) -> GLuint {
++        GLuint shader = gl.CreateShader(type);
++        if (!shader)
++            return 0;
++        gl.ShaderSource(shader, 1, &text, nullptr);
++        gl.CompileShader(shader);
++        GLint ok = 0;
++        gl.GetShaderiv(shader, GL_COMPILE_STATUS, &ok);
++        if (!ok) {
++            gl.DeleteShader(shader);
++            return 0;
++        }
++        return shader;
++    };
++    bool attrChanged = false;
++    do {
++        vs = compile(GL_VERTEX_SHADER,
++            "attribute vec2 p; varying vec2 uv; void main(){ uv=(p+1.0)*0.5; gl_Position=vec4(p,0.,1.); }");
++        fs = compile(GL_FRAGMENT_SHADER,
++            "precision mediump float; varying vec2 uv; uniform sampler2D plane;"
++            "void main(){float v=texture2D(plane,uv).r;gl_FragColor=vec4(v,v,v,1.);}");
++        if (!vs || !fs) {
++            result.status = "luma_shader_compile_failed";
++            break;
++        }
++        p = gl.CreateProgram();
++        if (!p)
++            break;
++        gl.AttachShader(p, vs);
++        gl.AttachShader(p, fs);
++        gl.BindAttribLocation(p, attr, "p");
++        gl.LinkProgram(p);
++        GLint linked = 0;
++        gl.GetProgramiv(p, GL_LINK_STATUS, &linked);
++        if (!linked) {
++            result.status = "luma_shader_link_failed";
++            break;
++        }
++        gl.GenTextures(1, &scratchTexture);
++        gl.GenFramebuffers(1, &scratchFBO);
++        gl.GenBuffers(1, &vbo);
++        if (!scratchTexture || !scratchFBO || !vbo) {
++            result.status = "luma_allocation_failed";
++            break;
++        }
++        gl.BindTexture(GL_TEXTURE_2D, scratchTexture);
++        gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++        gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++        gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++        gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++        gl.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++        gl.BindFramebuffer(GL_FRAMEBUFFER, scratchFBO);
++        gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, scratchTexture, 0);
++        if (gl.CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
++            result.status = "luma_scratch_incomplete";
++            break;
++        }
++        gl.Viewport(0, 0, width, height);
++        gl.ColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
++        for (auto cap : caps)
++            gl.Disable(cap);
++        gl.UseProgram(p);
++        gl.BindTexture(GL_TEXTURE_2D, source);
++        gl.Uniform1i(gl.GetUniformLocation(p, "plane"), 0);
++        const GLfloat vertices[] = { -1,-1, 1,-1, -1,1, 1,1 };
++        gl.BindBuffer(GL_ARRAY_BUFFER, vbo);
++        gl.BufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
++        attrChanged = true;
++        gl.EnableVertexAttribArray(attr);
++        gl.VertexAttribPointer(attr, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
++        gl.DrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++        if (gl.GetError() != GL_NO_ERROR) {
++            result.status = "luma_draw_failed";
++            break;
++        }
++        result = readRGBA(gl, scratchFBO, 0, { 0, 0, width, height }, width, height);
++    } while (false);
++
++    if (attrChanged) {
++        gl.BindBuffer(GL_ARRAY_BUFFER, attrBuffer);
++        gl.VertexAttribPointer(attr, attrSize, attrType, attrNormalized, attrStride, attrPointer);
++        if (attrEnabled)
++            gl.EnableVertexAttribArray(attr);
++        else
++            gl.DisableVertexAttribArray(attr);
++    }
++    gl.BindBuffer(GL_ARRAY_BUFFER, arrayBuffer);
++    gl.UseProgram(program);
++    gl.BindFramebuffer(GL_FRAMEBUFFER, fbo);
++    gl.BindTexture(GL_TEXTURE_2D, texture);
++    gl.ActiveTexture(active);
++    gl.Viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
++    gl.ColorMask(mask[0], mask[1], mask[2], mask[3]);
++    for (size_t i = 0; i < sizeof(caps) / sizeof(caps[0]); ++i) {
++        if (enabledCaps[i])
++            gl.Enable(caps[i]);
++        else
++            gl.Disable(caps[i]);
++    }
++    if (vbo)
++        gl.DeleteBuffers(1, &vbo);
++    if (scratchFBO)
++        gl.DeleteFramebuffers(1, &scratchFBO);
++    if (scratchTexture)
++        gl.DeleteTextures(1, &scratchTexture);
++    if (p)
++        gl.DeleteProgram(p);
++    if (vs)
++        gl.DeleteShader(vs);
++    if (fs)
++        gl.DeleteShader(fs);
++    if (gl.GetError() != GL_NO_ERROR)
++        result.status = "luma_restore_or_probe_error";
++    return result;
++}
++
++
++struct TextureCapture {
++    GstGLMemory* memory;
++    unsigned long long frame;
++    unsigned plane;
++};
++inline void captureTexture(GstGLContext* context, gpointer data)
++{
++    auto& capture = *static_cast<TextureCapture*>(data);
++    auto& gl = *context->gl_vtable;
++    auto* memory = capture.memory;
++    int width = gst_gl_memory_get_texture_width(memory);
++    int height = gst_gl_memory_get_texture_height(memory);
++    auto texture = gst_gl_memory_get_texture_id(memory);
++    Pixels pixels;
++    const char* method = "direct_fbo";
++    if (gst_gl_memory_get_texture_target(memory) == GST_GL_TEXTURE_TARGET_2D && texture) {
++        pixels = readRGBA(gl, 0, texture, { 0, 0, width, height }, width, height);
++        if (!std::strcmp(pixels.status, "incomplete_fbo") && gst_gl_memory_get_texture_format(memory) == GST_GL_LUMINANCE) {
++            method = "sampled_luminance";
++            pixels = sampleLuminance(gl, texture, width, height);
++        }
++    } else
++        pixels.status = "unsupported_texture_target";
++    auto* renderer = reinterpret_cast<const char*>(gl.GetString(GL_RENDERER));
++    auto* vendor = reinterpret_cast<const char*>(gl.GetString(GL_VENDOR));
++    log("gst_texture_pixels", "frame=%llu plane=%u texture=%u context=%p fbo=%u width=%d height=%d method=%s status=%s pixels=%llu nonzero_rgb=%llu min_red=%u max_red=%u hash=%016llx sha256=%s renderer=\"%s\" vendor=\"%s\"",
++        capture.frame, capture.plane, texture, static_cast<void*>(context), pixels.fbo, width, height, method, pixels.status,
++        static_cast<unsigned long long>(pixels.count), static_cast<unsigned long long>(pixels.nonzeroRGB), pixels.minRed, pixels.maxRed,
++        static_cast<unsigned long long>(pixels.hash), pixels.sha256[0] ? pixels.sha256.data() : "none", renderer ? renderer : "unknown", vendor ? vendor : "unknown");
++}
++inline unsigned long long traceSample(GstSample* sample)
++{
++    if (!enabled())
++        return 0;
++    static std::atomic<unsigned> samples { 0 }, readbacks { 0 };
++    if (!take(samples, traceBudget()) || !sample)
++        return 0;
++    auto* buffer = gst_sample_get_buffer(sample);
++    if (!buffer)
++        return 0;
++    auto id = nonce();
++    GstVideoInfo info;
++    gst_video_info_init(&info);
++    bool hasInfo = gst_sample_get_caps(sample) && gst_video_info_from_caps(&info, gst_sample_get_caps(sample));
++    auto* sync = gst_buffer_get_gl_sync_meta(buffer);
++    unsigned memories = gst_buffer_n_memory(buffer);
++    log("gst_sample", "frame=%llu buffer=%p pts_ns=%llu duration_ns=%llu format=%s width=%u height=%u memories=%u sync_meta=%d",
++        id, static_cast<void*>(buffer), static_cast<unsigned long long>(GST_BUFFER_PTS(buffer)),
++        static_cast<unsigned long long>(GST_BUFFER_DURATION(buffer)),
++        hasInfo ? gst_video_format_to_string(GST_VIDEO_INFO_FORMAT(&info)) : "unknown",
++        hasInfo ? GST_VIDEO_INFO_WIDTH(&info) : 0, hasInfo ? GST_VIDEO_INFO_HEIGHT(&info) : 0, memories, !!sync);
++    bool capture = readbackEnabled() && take(readbacks, 16);
++    for (unsigned i = 0; i < memories && i < 4; ++i) {
++        auto* memory = gst_buffer_peek_memory(buffer, i);
++        if (!gst_is_gl_memory(memory)) {
++            log("gst_memory", "frame=%llu plane=%u kind=non_gl", id, i);
++            continue;
++        }
++        auto* glMemory = GST_GL_MEMORY_CAST(memory);
++        auto* context = GST_GL_BASE_MEMORY_CAST(memory)->context;
++        log("gst_memory", "frame=%llu plane=%u kind=gl texture=%u target=%u format=%u context=%p stride=%d",
++            id, i, gst_gl_memory_get_texture_id(glMemory), static_cast<unsigned>(gst_gl_memory_get_texture_target(glMemory)),
++            static_cast<unsigned>(gst_gl_memory_get_texture_format(glMemory)), static_cast<void*>(context),
++            hasInfo && i < GST_VIDEO_INFO_N_PLANES(&info) ? GST_VIDEO_INFO_PLANE_STRIDE(&info, i) : 0);
++        if (!capture || !context)
++            continue;
++        // The extra diagnostic wait and readback are deliberately opt-in.
++        // Do not infer native fence FD identity from GstGLSyncMeta.
++        if (sync)
++            gst_gl_sync_meta_wait_cpu(sync, context);
++        TextureCapture request { glMemory, id, i };
++        gst_gl_context_thread_add(context, captureTexture, &request);
++    }
++    return id;
++}
++}
+--- a/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferVideo.h
++++ b/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferVideo.h
+@@ -62,6 +62,9 @@
+     std::optional<GstMappedFrame> m_mappedVideoFrame;
+     std::optional<GstVideoDecoderPlatform> m_videoDecoderPlatform;
+     std::unique_ptr<CoordinatedPlatformLayerBuffer> m_buffer;
++#if PLATFORM(WPE) && USE(GSTREAMER_GL)
++    unsigned long long m_presentationNonce { 0 };
++#endif
+ };
+
+ } // namespace WebCore
+--- a/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferVideo.cpp
++++ b/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferVideo.cpp
+@@ -39,6 +39,9 @@
+ // Include the <epoxy/gl.h> header before <gst/gl/gl.h>.
+ #include <epoxy/gl.h>
+ #include <gst/gl/gl.h>
++#if PLATFORM(WPE)
++#include "../../gstreamer/NuraGstPresentationTrace.h"
++#endif
+ #endif
+
+ #if USE(GBM)
+@@ -63,6 +66,9 @@
+     , m_videoDecoderPlatform(videoDecoderPlatform)
+     , m_buffer(createBufferIfNeeded(gstGLEnabled))
+ {
++#if PLATFORM(WPE) && USE(GSTREAMER_GL)
++    m_presentationNonce = NuraPresentation::traceSample(m_videoFrame->sample().get());
++#endif
+ }
+
+ CoordinatedPlatformLayerBufferVideo::~CoordinatedPlatformLayerBufferVideo() = default;
+@@ -270,6 +276,10 @@
+         if (auto* meta = gst_buffer_get_gl_sync_meta(m_mappedVideoFrame->get()->buffer)) {
+             GstMemory* memory = gst_buffer_peek_memory(m_mappedVideoFrame->get()->buffer, 0);
+             GstGLContext* context = reinterpret_cast<GstGLBaseMemory*>(memory)->context;
++#if PLATFORM(WPE)
++            if (m_presentationNonce)
++                NURA_PRESENTATION_EVENT("media_sync", "frame=%llu mechanism=gst_gl_sync_meta_wait_cpu context=%p", m_presentationNonce, static_cast<void*>(context));
++#endif
+             gst_gl_sync_meta_wait_cpu(meta, context);
+         }
+     }
+@@ -304,8 +314,39 @@
+ {
+     createBufferFromMappedFrameIfNeeded();
+
+-    if (m_buffer)
++#if PLATFORM(WPE) && USE(GSTREAMER_GL)
++    if (m_presentationNonce)
++        NURA_PRESENTATION_EVENT("media_paint", "frame=%llu drawable=%d rect=%g,%g,%g,%g opacity=%g", m_presentationNonce, !!m_buffer, targetRect.x(), targetRect.y(), targetRect.width(), targetRect.height(), opacity);
++#endif
++    if (m_buffer) {
+         m_buffer->paintToTextureMapper(textureMapper, targetRect, modelViewMatrix, opacity);
++#if PLATFORM(WPE) && USE(GSTREAMER_GL)
++        if (m_presentationNonce && NuraPresentation::readbackEnabled() && NuraPresentation::composition) {
++            static std::atomic<unsigned> captures { 0 };
++            if (NuraPresentation::take(captures, 16)) {
++                GLint fbo = 0, viewport[4] { };
++                glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fbo);
++                glGetIntegerv(GL_VIEWPORT, viewport);
++                // Current paint target may be an intermediate surface. Only
++                // compare it to export when actual target/ROI identity agrees.
++                auto roi = NuraPresentation::configuredROI(viewport[2], viewport[3]);
++                NuraPresentation::Pixels pixels;
++                pixels.status = "unidentified_paint_target";
++                auto* traceSurface = textureMapper.currentSurface();
++                if (fbo && !viewport[0] && !viewport[1] && traceSurface) {
++                    auto extent = traceSurface->allocatedSize();
++                    NuraPresentation::DirectGL gl;
++                    pixels = NuraPresentation::readPaintRGBA(gl, fbo, traceSurface->id(), roi, extent.width(), extent.height());
++                } else if (!traceSurface)
++                    pixels.status = "unknown_attachment_extent";
++                NuraPresentation::log("media_paint_pixels", "frame=%llu fbo=%d viewport=%d,%d,%d,%d roi=%d,%d,%d,%d status=%s pixels=%llu nonzero_rgb=%llu sha256=%s",
++                    m_presentationNonce, fbo, viewport[0], viewport[1], viewport[2], viewport[3], roi.x, roi.y, roi.width, roi.height,
++                    pixels.status, static_cast<unsigned long long>(pixels.count), static_cast<unsigned long long>(pixels.nonzeroRGB),
++                    pixels.sha256[0] ? pixels.sha256.data() : "none");
++            }
++        }
++#endif
++    }
+ }
+
+ #if USE(SKIA)
+@@ -313,6 +354,10 @@
+ {
+     createBufferFromMappedFrameIfNeeded();
+
++#if PLATFORM(WPE) && USE(GSTREAMER_GL)
++    if (m_presentationNonce)
++        NURA_PRESENTATION_EVENT("media_skia_image", "frame=%llu drawable=%d", m_presentationNonce, !!m_buffer);
++#endif
+     if (m_buffer)
+         return m_buffer->skiaImage();
+
+--- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
++++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
+@@ -25,6 +25,9 @@
+
+ #include "config.h"
+ #include "ThreadedCompositor.h"
++#if PLATFORM(WPE)
++#include "../../../../WTF/wtf/NuraPresentationTrace.h"
++#endif
+
+ #if USE(COORDINATED_GRAPHICS)
+ #include "AcceleratedSurface.h"
+@@ -581,6 +584,12 @@
+     TransformationMatrix viewportTransform;
+     viewportTransform.scale(deviceScaleFactor);
+
++#if PLATFORM(WPE)
++    if (NuraPresentation::enabled()) {
++        NuraPresentation::composition = NuraPresentation::nonce();
++        NURA_PRESENTATION_EVENT("composition_begin", "surface=%llu width=%d height=%d skia=%d", static_cast<unsigned long long>(m_surface->surfaceID()), viewportSize.width(), viewportSize.height(), m_useSkia);
++    }
++#endif
+     m_surface->willRenderFrame(viewportSize);
+
+     RunLoop::mainSingleton().dispatch([this, protectedThis = Ref { *this }] {
+@@ -610,6 +619,12 @@
+
+     m_surface->didRenderFrame(targetContents);
+     m_surface->sendFrame();
++#if PLATFORM(WPE)
++    if (NuraPresentation::enabled()) {
++        NURA_PRESENTATION_EVENT("composition_end", "surface=%llu", static_cast<unsigned long long>(m_surface->surfaceID()));
++        NuraPresentation::composition = 0;
++    }
++#endif
+
+     RunLoop::mainSingleton().dispatch([this, protectedThis = Ref { *this }] {
+         if (m_layerTreeHost)
+--- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
++++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
+@@ -66,6 +66,10 @@
+ #include <GLES2/gl2.h>
+ #endif
+
++#if PLATFORM(WPE)
++#include "../../../../WTF/wtf/NuraPresentationReadback.h"
++#endif
++
+ #if USE(GBM)
+ #include <WebCore/DRMDeviceManager.h>
+ #include <WebCore/GBMVersioning.h>
+@@ -228,14 +232,24 @@
+
+ void AcceleratedSurface::RenderTargetShareableBuffer::sendFrame(Vector<WebCore::IntRect, 1>&& damageRects)
+ {
++#if PLATFORM(WPE)
++    if (NuraPresentation::enabled()) {
++        ++m_presentationFrameSequence;
++        NURA_PRESENTATION_EVENT("ipc_frame_send", "surface=%llu buffer=%llu ipc_seq=%llu render_composition=%llu native_fence=%d damage_rects=%zu", static_cast<unsigned long long>(m_surface->surfaceID()), static_cast<unsigned long long>(m_id), m_presentationFrameSequence, m_presentationComposition, !!m_renderingFenceFD, static_cast<size_t>(damageRects.size()));
++    }
++#endif
+     WebProcess::singleton().parentProcessConnection()->send(Messages::AcceleratedBackingStore::Frame(m_id, WTF::move(damageRects), WTF::move(m_renderingFenceFD)), m_surface->surfaceID());
+ }
+
+ void AcceleratedSurface::RenderTargetShareableBuffer::willRenderFrame()
+ {
+     if (m_releaseFenceFD) {
+-        if (auto fence = GLFence::importFD(PlatformDisplay::sharedDisplay().glDisplay(), WTF::move(m_releaseFenceFD)))
++        if (auto fence = GLFence::importFD(PlatformDisplay::sharedDisplay().glDisplay(), WTF::move(m_releaseFenceFD))) {
++#if PLATFORM(WPE)
++            NURA_PRESENTATION_EVENT("web_release_wait", "surface=%llu buffer=%llu mechanism=imported_native_fence_server_wait", static_cast<unsigned long long>(m_surface->surfaceID()), static_cast<unsigned long long>(m_id));
++#endif
+             fence->serverWait();
++        }
+     }
+
+     if (!m_surface->useSkia()) {
+@@ -257,12 +271,36 @@
+
+ void AcceleratedSurface::RenderTargetShareableBuffer::sync(bool useExplicitSync)
+ {
++#if PLATFORM(WPE)
++    if (NuraPresentation::enabled())
++        m_presentationComposition = NuraPresentation::composition;
++    if (NuraPresentation::readbackEnabled() && !m_surface->useSkia() && m_fbo) {
++        static std::atomic<unsigned> captures { 0 };
++        if (NuraPresentation::take(captures, 16)) {
++            NuraPresentation::DirectGL gl;
++            auto roi = NuraPresentation::configuredROI(m_size.width(), m_size.height());
++            auto pixels = NuraPresentation::readRGBA(gl, m_fbo, 0, roi, m_size.width(), m_size.height());
++            auto* renderer = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
++            NuraPresentation::log("export_fbo_pixels", "surface=%llu buffer=%llu ipc_seq=%llu fbo=%u roi=%d,%d,%d,%d status=%s pixels=%llu nonzero_rgb=%llu hash=%016llx sha256=%s renderer=\"%s\"",
++                static_cast<unsigned long long>(m_surface->surfaceID()), static_cast<unsigned long long>(m_id), m_presentationFrameSequence + 1, m_fbo,
++                roi.x, roi.y, roi.width, roi.height, pixels.status, static_cast<unsigned long long>(pixels.count),
++                static_cast<unsigned long long>(pixels.nonzeroRGB), static_cast<unsigned long long>(pixels.hash), pixels.sha256[0] ? pixels.sha256.data() : "none", renderer ? renderer : "unknown");
++        }
++    }
++#endif
+     if (auto fence = createRenderingFence(useExplicitSync)) {
+         m_renderingFenceFD = fence->exportFD();
++#if PLATFORM(WPE)
++        NURA_PRESENTATION_EVENT("export_sync", "surface=%llu buffer=%llu mechanism=%s", static_cast<unsigned long long>(m_surface->surfaceID()), static_cast<unsigned long long>(m_id), m_renderingFenceFD ? "native_fence_fd" : "client_wait");
++#endif
+         if (!m_renderingFenceFD)
+             fence->clientWait();
+-    } else if (!m_surface->useSkia())
++    } else if (!m_surface->useSkia()) {
++#if PLATFORM(WPE)
++        NURA_PRESENTATION_EVENT("export_sync", "surface=%llu buffer=%llu mechanism=gl_flush_no_exported_fence", static_cast<unsigned long long>(m_surface->surfaceID()), static_cast<unsigned long long>(m_id));
++#endif
+         glFlush();
++    }
+ }
+
+ void AcceleratedSurface::RenderTargetShareableBuffer::setReleaseFenceFD(UnixFileDescriptor&& releaseFence)
+@@ -329,6 +367,20 @@
+     , m_image(image)
+ {
+     initializeColorBuffer(m_image);
++#if PLATFORM(WPE)
++    if (NuraPresentation::enabled()) {
++        NURA_PRESENTATION_EVENT("web_dmabuf", "surface=%llu buffer=%llu fourcc=%08x modifier=%016llx width=%d height=%d planes=%zu",
++            static_cast<unsigned long long>(m_surface->surfaceID()), static_cast<unsigned long long>(m_id),
++            dmaBufAttributes.fourcc.value, static_cast<unsigned long long>(dmaBufAttributes.modifier),
++            size.width(), size.height(), static_cast<size_t>(dmaBufAttributes.fds.size()));
++        for (size_t i = 0; i < dmaBufAttributes.strides.size() && i < dmaBufAttributes.offsets.size(); ++i)
++            NURA_PRESENTATION_EVENT("web_dmabuf_plane", "surface=%llu buffer=%llu plane=%zu stride=%u offset=%u",
++                static_cast<unsigned long long>(m_surface->surfaceID()), static_cast<unsigned long long>(m_id), i,
++                dmaBufAttributes.strides[i], dmaBufAttributes.offsets[i]);
++        for (size_t i = 0; i < dmaBufAttributes.fds.size(); ++i)
++            NuraPresentation::tracePlaneFD("web_eglimage", m_surface->surfaceID(), m_id, 0, static_cast<unsigned>(i), dmaBufAttributes.fds[i].value());
++    }
++#endif
+     WebProcess::singleton().parentProcessConnection()->send(Messages::AcceleratedBackingStore::DidCreateDMABufBuffer(m_id, WTF::move(dmaBufAttributes), usage), m_surface->surfaceID());
+ }
+ #endif // USE(GBM)
+@@ -511,6 +563,18 @@
+     if (m_surface->useSkia())
+         createSkiaSurfaceForFramebuffer(m_fbo);
+
++#if PLATFORM(WPE)
++    if (NuraPresentation::enabled()) {
++        NURA_PRESENTATION_EVENT("web_dmabuf", "surface=%llu buffer=%llu fourcc=%08x modifier=%016llx width=%d height=%d planes=%zu",
++            static_cast<unsigned long long>(m_surface->surfaceID()), static_cast<unsigned long long>(m_id),
++            format, static_cast<unsigned long long>(modifier), size.width(), size.height(), static_cast<size_t>(fds.size()));
++        for (size_t i = 0; i < strides.size() && i < offsets.size(); ++i)
++            NURA_PRESENTATION_EVENT("web_dmabuf_plane", "surface=%llu buffer=%llu plane=%zu stride=%u offset=%u",
++                static_cast<unsigned long long>(m_surface->surfaceID()), static_cast<unsigned long long>(m_id), i, strides[i], offsets[i]);
++        for (size_t i = 0; i < fds.size(); ++i)
++            NuraPresentation::tracePlaneFD("web_texture", m_surface->surfaceID(), m_id, 0, static_cast<unsigned>(i), fds[i].value());
++    }
++#endif
+     WebProcess::singleton().parentProcessConnection()->send(Messages::AcceleratedBackingStore::DidCreateDMABufBuffer(m_id, { size, format, WTF::move(fds), WTF::move(offsets), WTF::move(strides), modifier }, RendererBufferFormat::Usage::Rendering), m_surface->surfaceID());
+ }
+
+--- a/Source/WebKit/UIProcess/wpe/AcceleratedBackingStore.cpp
++++ b/Source/WebKit/UIProcess/wpe/AcceleratedBackingStore.cpp
+@@ -25,6 +25,7 @@
+
+ #include "config.h"
+ #include "AcceleratedBackingStore.h"
++#include "../../../WTF/wtf/NuraPresentationTrace.h"
+
+ #if ENABLE(WPE_PLATFORM)
+ #include "AcceleratedBackingStoreMessages.h"
+@@ -144,6 +145,20 @@
+         fileDescriptors.append(fd.release());
+     GRefPtr<WPEBuffer> buffer = adoptGRef(WPE_BUFFER(wpe_buffer_dma_buf_new(wpe_view_get_display(m_wpeView.get()), dmaBufAttributes.size.width(), dmaBufAttributes.size.height(), dmaBufAttributes.fourcc.value, dmaBufAttributes.fds.size(), fileDescriptors.mutableSpan().data(), dmaBufAttributes.offsets.mutableSpan().data(), dmaBufAttributes.strides.mutableSpan().data(), dmaBufAttributes.modifier)));
+     g_object_set_data(G_OBJECT(buffer.get()), "wk-buffer-format-usage", GUINT_TO_POINTER(usage));
++    if (NuraPresentation::enabled()) {
++        NURA_PRESENTATION_EVENT("ui_dmabuf", "surface=%llu buffer=%llu wpe_buffer=%p fourcc=%08x modifier=%016llx width=%d height=%d planes=%zu",
++            static_cast<unsigned long long>(m_surfaceID), static_cast<unsigned long long>(id), static_cast<void*>(buffer.get()),
++            dmaBufAttributes.fourcc.value, static_cast<unsigned long long>(dmaBufAttributes.modifier),
++            dmaBufAttributes.size.width(), dmaBufAttributes.size.height(), static_cast<size_t>(dmaBufAttributes.fds.size()));
++        for (size_t i = 0; i < dmaBufAttributes.strides.size() && i < dmaBufAttributes.offsets.size(); ++i)
++            NURA_PRESENTATION_EVENT("ui_dmabuf_plane", "surface=%llu buffer=%llu plane=%zu stride=%u offset=%u",
++                static_cast<unsigned long long>(m_surfaceID), static_cast<unsigned long long>(id), i,
++                dmaBufAttributes.strides[i], dmaBufAttributes.offsets[i]);
++        // Ownership moved to WPEBuffer: inspect its live FDs.
++        auto* dmaBuffer = WPE_BUFFER_DMA_BUF(buffer.get());
++        for (guint32 i = 0; i < wpe_buffer_dma_buf_get_n_planes(dmaBuffer); ++i)
++            NuraPresentation::tracePlaneFD("ui_registered", m_surfaceID, id, 0, i, wpe_buffer_dma_buf_get_fd(dmaBuffer, i));
++    }
+     m_bufferIDs.add(buffer.get(), id);
+     m_buffers.add(id, WTF::move(buffer));
+
+@@ -200,6 +215,12 @@
+         return;
+     }
+
++    if (NuraPresentation::enabled()) {
++        auto seq = NuraPresentation::bufferFrame(G_OBJECT(buffer), true);
++        NURA_PRESENTATION_EVENT("ipc_frame_receive", "surface=%llu buffer=%llu ipc_seq=%llu wpe_buffer=%p native_fence=%d explicit_sync=%d",
++            static_cast<unsigned long long>(m_surfaceID), static_cast<unsigned long long>(bufferID), seq, static_cast<void*>(buffer),
++            !!renderingFenceFD, wpe_display_use_explicit_sync(wpe_view_get_display(m_wpeView.get())));
++    }
+     m_pendingBuffer = buffer;
+     m_pendingDamageRects = WTF::move(damageRects);
+     if (wpe_display_use_explicit_sync(wpe_view_get_display(m_wpeView.get()))) {
+@@ -313,6 +334,8 @@
+ {
+     if (auto id = m_bufferIDs.get(buffer)) {
+         auto releaseFence = UnixFileDescriptor { wpe_buffer_take_release_fence(buffer), UnixFileDescriptor::Adopt };
++        NURA_PRESENTATION_EVENT("ui_release", "surface=%llu buffer=%llu wpe_buffer=%p commit=%llu native_fence=%d",
++            static_cast<unsigned long long>(m_surfaceID), static_cast<unsigned long long>(id), static_cast<void*>(buffer), NuraPresentation::bufferCommit(G_OBJECT(buffer)), !!releaseFence);
+
+         if (RefPtr legacyMainFrameProcess = m_legacyMainFrameProcess.get())
+             legacyMainFrameProcess->send(Messages::AcceleratedSurface::ReleaseBuffer(id, WTF::move(releaseFence)), m_surfaceID);
+--- a/Source/WebKit/WPEPlatform/wpe/wayland/WPEViewWayland.cpp
++++ b/Source/WebKit/WPEPlatform/wpe/wayland/WPEViewWayland.cpp
+@@ -25,6 +25,7 @@
+
+ #include "config.h"
+ #include "WPEViewWayland.h"
++#include "../../../../WTF/wtf/NuraPresentationTrace.h"
+
+ #include "GRefPtrWPE.h"
+ #include "WPEBufferFormats.h"
+@@ -257,6 +258,7 @@
+         if (!waylandBuffer)
+             return;
+
++        NURA_PRESENTATION_EVENT("wayland_release", "wpe_buffer=%p commit=%llu mechanism=wl_buffer_release", static_cast<void*>(buffer), NuraPresentation::bufferCommit(G_OBJECT(buffer)));
+         if (auto* view = waylandBuffer->view())
+             wpe_view_buffer_released(view, buffer);
+     }
+@@ -396,6 +398,8 @@
+         auto* view = WPE_VIEW(data);
+         auto* priv = WPE_VIEW_WAYLAND(view)->priv;
+         RELEASE_ASSERT(!priv->frameCallback || priv->frameCallback == callback);
++        NURA_PRESENTATION_EVENT("wayland_frame_callback", "view=%p wpe_buffer=%p callback=%u commit=%llu",
++            static_cast<void*>(view), static_cast<void*>(priv->buffer.get()), wl_proxy_get_id(reinterpret_cast<struct wl_proxy*>(callback)), NuraPresentation::bufferCommit(G_OBJECT(priv->buffer.get())));
+         g_clear_pointer(&priv->frameCallback, wl_callback_destroy);
+
+         wpe_view_buffer_rendered(view, priv->buffer.get());
+@@ -542,13 +546,16 @@
+     [](void* userData, struct zwp_linux_buffer_release_v1*, int32_t fence)
+     {
+         auto* buffer = WPE_BUFFER(userData);
++        NURA_PRESENTATION_EVENT("wayland_release", "wpe_buffer=%p commit=%llu mechanism=fenced_release native_fence=%d", static_cast<void*>(buffer), NuraPresentation::bufferCommit(G_OBJECT(buffer)), fence >= 0);
+         wpe_buffer_set_release_fence(buffer, fence);
+         dmaBufBufferReleased(buffer);
+     },
+     // immediate_release
+     [](void* userData, struct zwp_linux_buffer_release_v1*)
+     {
+-        dmaBufBufferReleased(WPE_BUFFER(userData));
++        auto* buffer = WPE_BUFFER(userData);
++        NURA_PRESENTATION_EVENT("wayland_release", "wpe_buffer=%p commit=%llu mechanism=immediate_release", static_cast<void*>(buffer), NuraPresentation::bufferCommit(G_OBJECT(buffer)));
++        dmaBufBufferReleased(buffer);
+     }
+ };
+
+@@ -612,6 +619,23 @@
+     }
+ #endif
+
++    if (NuraPresentation::enabled()) {
++        auto commit = NuraPresentation::nonce();
++        NuraPresentation::recordCommit(G_OBJECT(buffer), commit);
++        NURA_PRESENTATION_EVENT("wayland_commit", "commit=%llu ipc_seq=%llu view=%p wpe_buffer=%p wl_surface=%u wl_buffer=%u callback=%u native_acquire_fence=%d",
++            commit, NuraPresentation::bufferFrame(G_OBJECT(buffer)), static_cast<void*>(view), static_cast<void*>(buffer),
++            wl_proxy_get_id(reinterpret_cast<struct wl_proxy*>(wlSurface)),
++            wl_proxy_get_id(reinterpret_cast<struct wl_proxy*>(wlBuffer)),
++            wl_proxy_get_id(reinterpret_cast<struct wl_proxy*>(priv->frameCallback)), !!renderingFence);
++        if (WPE_IS_BUFFER_DMA_BUF(buffer)) {
++            auto* dmaBuffer = WPE_BUFFER_DMA_BUF(buffer);
++            for (guint32 i = 0; i < wpe_buffer_dma_buf_get_n_planes(dmaBuffer); ++i)
++                NuraPresentation::tracePlaneFD("wayland_attach",
++                    wl_proxy_get_id(reinterpret_cast<struct wl_proxy*>(wlSurface)),
++                    wl_proxy_get_id(reinterpret_cast<struct wl_proxy*>(wlBuffer)), commit, i,
++                    wpe_buffer_dma_buf_get_fd(dmaBuffer, i));
++        }
++    }
+     wl_surface_commit(wlSurface);
+     return TRUE;
+ }
+--- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.h
++++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.h
+@@ -253,6 +253,10 @@
+         unsigned m_colorBuffer { 0 };
+         UnixFileDescriptor m_renderingFenceFD;
+         UnixFileDescriptor m_releaseFenceFD;
++#if PLATFORM(WPE)
++        unsigned long long m_presentationFrameSequence { 0 };
++        unsigned long long m_presentationComposition { 0 };
++#endif
+     };
+
+ #if USE(GBM) || OS(ANDROID)
+--- a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
++++ b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
+@@ -25,6 +25,9 @@
+
+ #include "config.h"
+ #include "MediaPlayerPrivateGStreamer.h"
++#if PLATFORM(WPE)
++#include "../../../../WTF/wtf/NuraPresentationTrace.h"
++#endif
+ #include "TrackPrivateBaseGStreamer.h"
+
+ #if ENABLE(VIDEO) && USE(GSTREAMER)
+@@ -3919,6 +3922,13 @@
+     VideoFrameGStreamer::CreateOptions options;
+     options.info = m_videoInfo;
+     auto frame = VideoFrameGStreamer::createWrappedSample(m_sample, options);
++#if PLATFORM(WPE)
++    if (NuraPresentation::enabled()) {
++        auto* buffer = gst_sample_get_buffer(m_sample.get());
++        if (buffer)
++            NURA_PRESENTATION_EVENT("media_proxy_submit", "player=%p buffer=%p pts_ns=%llu duplicate=%d", static_cast<void*>(this), static_cast<void*>(buffer), static_cast<unsigned long long>(GST_BUFFER_PTS(buffer)), isDuplicateSample);
++    }
++#endif
+
+     m_contentsBufferProxy->setDisplayBuffer(CoordinatedPlatformLayerBufferVideo::create(WTF::move(frame), m_videoDecoderPlatform, !m_isUsingFallbackVideoSink, m_textureMapperFlags));
+ }

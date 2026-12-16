@@ -20,6 +20,8 @@
   const status = document.getElementById("status");
   const started = performance.now();
   let callbacks = 0;
+  let presented = 0;
+  let mediaTime = -1;
   let lastError = "";
   const pendingBeacons = [];
   const mediaEvents = {};
@@ -40,8 +42,12 @@
     ? ranges.end(ranges.length - 1).toFixed(2) : "none";
   const frameCallback = typeof video.requestVideoFrameCallback === "function";
   if (frameCallback) {
-    const onFrame = () => {
+    const onFrame = (_now, metadata) => {
       callbacks += 1;
+      if (Number.isFinite(metadata?.presentedFrames))
+        presented = Math.max(presented, metadata.presentedFrames);
+      if (Number.isFinite(metadata?.mediaTime))
+        mediaTime = Math.max(mediaTime, metadata.mediaTime);
       video.requestVideoFrameCallback(onFrame);
     };
     video.requestVideoFrameCallback(onFrame);
@@ -56,6 +62,8 @@
       time: Number.isFinite(video.currentTime)
         ? video.currentTime.toFixed(2) : "unavailable",
       frames: String(callbacks),
+      presented: String(presented),
+      mediaTime: String(mediaTime),
       total: String(quality?.totalVideoFrames ?? -1),
       dropped: String(quality?.droppedVideoFrames ?? -1),
       width: String(video.videoWidth),

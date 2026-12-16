@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include <nurabrowser/contract.h>
+#include "../startup.h"
 #include "../url.h"
 #include "../state.h"
 
@@ -408,6 +409,95 @@ test_foreign_thread(void)
     remove_dir(dir);
 }
 
+static void
+test_initial_precedence_and_per_view_status(void)
+{
+    char *dir = new_dir();
+    int fd = nurabrowser_nav_state_open(dir);
+    g_assert_cmpint(fd, >=, 0);
+    nurabrowser_nav_state_write(fd, "https://example.com/restored");
+    close(fd);
+    WebKitWebView *view = fake_webkit_view_new();
+    NuraBrowserContext ctx = { view, NULL, dir };
+    nurabrowser_nav_attach_initial(&ctx, "about:blank");
+    g_assert_cmpstr(webkit_web_view_get_uri(view), ==, "about:blank");
+    g_assert_false(webkit_web_view_can_go_back(view)); /* no hidden restore */
+    char *reply = dispatch(&ctx, "uri", NULL);
+    g_assert_nonnull(strstr(reply, "\"initial_load\":\"pending\""));
+    g_free(reply);
+    g_assert_false(nurabrowser_nav_active_load_succeeded(&ctx));
+    g_assert_false(nurabrowser_nav_initial_load_succeeded(&ctx));
+    fake_webkit_fail_load(view);
+    reply = dispatch(&ctx, "uri", NULL);
+    g_assert_nonnull(strstr(reply, "\"initial_load\":\"failed\""));
+    g_assert_nonnull(strstr(reply, "\"load_status\":\"failed\""));
+    g_free(reply);
+    g_assert_false(nurabrowser_nav_active_load_succeeded(&ctx));
+    g_free(dispatch(&ctx, "open", "https://example.com/later"));
+    fake_webkit_finish_load(view);
+    g_assert_true(nurabrowser_nav_active_load_succeeded(&ctx));
+    g_assert_false(nurabrowser_nav_initial_load_succeeded(&ctx));
+    reply = dispatch(&ctx, "uri", NULL);
+    g_assert_nonnull(strstr(reply, "\"initial_load\":\"failed\""));
+    g_assert_nonnull(strstr(reply, "\"load_status\":\"finished\""));
+    g_free(reply);
+    g_object_ref(view); /* keep original fixture reference across tab switch */
+    g_free(dispatch(&ctx, "tab-new", NULL));
+    WebKitWebView *other = ctx.view;
+    g_assert_false(nurabrowser_nav_active_load_succeeded(&ctx));
+    g_free(dispatch(&ctx, "tab-select", "0"));
+    nurabrowser_nav_view_terminated(&ctx, other); /* background process exit */
+    g_assert_true(nurabrowser_nav_active_load_succeeded(&ctx));
+    g_free(dispatch(&ctx, "tab-select", "1"));
+    g_assert_false(nurabrowser_nav_active_load_succeeded(&ctx));
+    nurabrowser_nav_shutdown(&ctx);
+    g_object_unref(ctx.view);
+    g_object_unref(view);
+    /* Restore once when no explicit URI was supplied. */
+    view = fake_webkit_view_new();
+    ctx.view = view;
+    nurabrowser_nav_attach_initial(&ctx, NULL);
+    g_assert_cmpstr(webkit_web_view_get_uri(view), ==, "https://example.com/later");
+    g_assert_false(webkit_web_view_can_go_back(view));
+    fake_webkit_finish_load(view);
+    reply = dispatch(&ctx, "uri", NULL);
+    g_assert_nonnull(strstr(reply, "\"initial_load\":\"finished\""));
+    g_assert_true(nurabrowser_nav_initial_load_succeeded(&ctx));
+    g_free(reply);
+    nurabrowser_nav_shutdown(&ctx);
+    g_object_unref(view);
+    remove_dir(dir);
+}
+
+static void
+test_pending_initial_survives_tab_switch_and_close(void)
+{
+    char *dir = new_dir();
+    int fd = nurabrowser_nav_state_open(dir);
+    g_assert_cmpint(fd, >=, 0);
+    nurabrowser_nav_state_write(fd, "https://example.com/restored");
+    close(fd);
+    WebKitWebView *view = fake_webkit_view_new();
+    NuraBrowserContext ctx = { view, NULL, dir };
+    nurabrowser_nav_attach_initial(&ctx, "https://example.com/explicit");
+    g_assert_cmpstr(webkit_web_view_get_uri(view), ==, "https://example.com/explicit");
+    g_assert_false(webkit_web_view_can_go_back(view));
+    g_free(dispatch(&ctx, "tab-new", NULL));
+    fake_webkit_finish_load(ctx.view);
+    char *reply = dispatch(&ctx, "uri", NULL);
+    g_assert_nonnull(strstr(reply, "\"initial_load\":\"pending\""));
+    g_assert_nonnull(strstr(reply, "\"load_status\":\"finished\""));
+    g_free(reply);
+    g_free(dispatch(&ctx, "tab-close", "0"));
+    reply = dispatch(&ctx, "uri", NULL);
+    g_assert_nonnull(strstr(reply, "\"initial_load\":\"failed\""));
+    g_assert_nonnull(strstr(reply, "\"load_status\":\"finished\""));
+    g_free(reply);
+    nurabrowser_nav_shutdown(&ctx);
+    g_object_unref(ctx.view);
+    remove_dir(dir);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -420,5 +510,7 @@ main(int argc, char **argv)
     g_test_add_func("/nav/state/symlink-corrupt", test_corrupt_and_symlink_state);
     g_test_add_func("/nav/state/dir-permissions", test_state_directory_security);
     g_test_add_func("/nav/dispatch/foreign-thread", test_foreign_thread);
+    g_test_add_func("/nav/startup/precedence-per-view", test_initial_precedence_and_per_view_status);
+    g_test_add_func("/nav/startup/pending-initial-close", test_pending_initial_survives_tab_switch_and_close);
     return g_test_run();
 }

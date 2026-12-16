@@ -1,0 +1,104 @@
+patching file Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.h
+patching file Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
+valid native TIME window: PASS
+first live duration notice: PASS
+pending/throttle coalescing: PASS
+sliding refresh: PASS
+failed refresh revokes: PASS
+failed refresh does not pretend finite: PASS
+negative start: PASS
+empty window: PASS
+nonseekable: PASS
+wrong seeking format: PASS
+wrong duration format: PASS
+negative malformed duration: PASS
+unbounded stop: PASS
+finite typed duration: PASS
+finite VOD no artificial duration notice: PASS
+same element reload rejects old callback: PASS
+old completion cannot clear new pending: PASS
+new generation publishes its range: PASS
+async redirect fence rejects queued answer: PASS
+unacknowledged current URI fails closed: PASS
+acknowledged redirect retries: PASS
+off-main media boundary rejects old callback: PASS
+media boundary retry: PASS
+live-to-finite: PASS
+cancel/READY: PASS
+teardown: PASS
+direct error: PASS
+EOS: PASS
+MSE: PASS
+MediaStream: PASS
+suspension: PASS
+disabled no query: PASS
+before preroll no query: PASS
+expired cache inaccessible while query hangs: PASS
+hung calls bounded to two: PASS
+expired old callback leaves newer pending: PASS
+retry after physical slot drains: PASS
+out-of-order completion cannot replace newer range: PASS
+explicit retained GstElement outlives player: PASS
+weak teardown and destroy notify release: PASS
+global bounded admission: PASS
+global slots released: PASS
+clamp lower boundary: PASS
+clamp upper boundary: PASS
+reverse seek window start: PASS
+reverse seek zero-length rejected: PASS
+invalid seek rejected: PASS
+infinite seek rejected: PASS
+negative seek rejected: PASS
+pending dispatch expired range rejected: PASS
+native notify::current-uri fences queued reply: PASS
+native URI fence resumes on acknowledged URI: PASS
+native sync-message duration fence: PASS
+metadata gate blocks same-element pre-preroll query: PASS
+sync READY closes stale main PAUSED admission: PASS
+main READY snapshot blocks before main transition: PASS
+resumed PAUSED still requires metadata: PASS
+main PAUSED and metadata resume admission: PASS
+old ASYNC_DONE/state/segment/timer cannot settle newer owner: PASS
+one of two sinks does not complete: PASS
+all correlated sinks resolve exactly once: PASS
+duplicate correlated completion ignored: PASS
+reload/cancel/READY direct fence: PASS
+late terminal completion cannot resolve: PASS
+redirect revision: PASS
+late terminal completion cannot resolve: PASS
+bus terminal revision: PASS
+late terminal completion cannot resolve: PASS
+error flag: PASS
+late terminal completion cannot resolve: PASS
+EOS flag: PASS
+late terminal completion cannot resolve: PASS
+suspend flag: PASS
+late terminal completion cannot resolve: PASS
+shutdown flag: PASS
+late terminal completion cannot resolve: PASS
+expiry: PASS
+late terminal completion cannot resolve: PASS
+duration event not terminal: PASS
+duration refresh retains live ownership: PASS
+native linked sink probes install: PASS
+native wrong-sequence SEGMENT/buffer ignored: PASS
+native matching audio buffer alone retains promise: PASS
+native matching video completes same live promise: PASS
+DOM range composed from single snapshot: PASS
+expired DOM snapshot empty: PASS
+unowned stock promise unaffected by live fence: PASS
+full seekToTarget creates live owner and dispatches its serial: PASS
+full overlapping seek rejects old and creates distinct owner: PASS
+full ASYNC_DONE path leaves overlapping owner pending: PASS
+full live admission settles on lifecycle invalidation: PASS
+full prepareSeek dispatch failure rejects owned promise: PASS
+actual updateStates NO_PREROLL block commits owned pending seek: PASS
+actual pending dispatch failure settles without sawLive: PASS
+real native live pipeline NO_PREROLL: PASS
+full prepareSeek accepts NO_PREROLL only for live owner: PASS
+native URI notify queues prompt ownership validation: PASS
+native URI notify settles old owner: PASS
+old redirect validation cannot reject newer URI owner: PASS
+all actual GstQuery calls executed off main: PASS
+all requests drained: PASS
+101/101 passed

@@ -9,13 +9,36 @@ on:
         type: boolean
         default: false
       media_enabled:
-        description: 'Opt in to a fresh, UNQUALIFIED WPE GStreamer/video candidate (never resume old no-video build)'
+        description: 'GPU-backed GStreamer/video candidate (disable only for explicit no-video diagnostics)'
         required: false
+        type: boolean
+        default: true
+      allow_no_video_diagnostic:
+        description: 'Explicitly allow a non-promotable no-video diagnostic build'
         type: boolean
         default: false
       gpu_gbm_enabled:
-        description: 'Opt in to an isolated UNQUALIFIED GBM/EGLImage renderpath candidate; never promote without SL101 pixel test'
-        required: false
+        description: 'Opt in to isolated GBM/EGLImage; requires SL101 pixel qualification before promotion'
+        type: boolean
+        default: false
+      depth_patch:
+        description: 'Apply Tegra20 depth-only FBO fallback (false is diagnostic)'
+        type: boolean
+        default: true
+      live_patch:
+        description: 'Compile optional GStreamer live seekable range support'
+        type: boolean
+        default: false
+      baseline_jit:
+        description: 'Compile ARMv7 Baseline JIT; runtime remains opt-in'
+        type: boolean
+        default: false
+      presentation_trace:
+        description: 'Compile opt-in media texture and Wayland presentation diagnostics'
+        type: boolean
+        default: false
+      media_followup_trace:
+        description: 'Compile W7 wait and W8 YUV observations (requires presentation_trace)'
         type: boolean
         default: false
       resume_run_id:
@@ -31,11 +54,15 @@ on:
       - .github/workflows/nurabrowser-wpe-musl-producer.yml
       - scripts/ci-fetch-nurabrowser-wpe-source.sh
       - scripts/ci-build-nurabrowser-wpe-musl.sh
+      - scripts/wpe-source-profile.sh
+      - patches/wpewebkit-2.54.2/**
       - scripts/ci-wpe-checkpoint.sh
       - components/nura-browser-engine/**
       - scripts/verify_nurabrowser_runtime.py
       - scripts/test_verify_nurabrowser_runtime.py
       - scripts/test_wpe_musl_producer_ci.py
+      - scripts/test_webcodecs_gstreamer_dimensions.py
+      - scripts/webcodecs-gstreamer-dimensions-test.cpp
       - scripts/ci-probe-armv7-native-compat.sh
       - scripts/test_wpe_arm_runner_ci.py
 
@@ -82,6 +109,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Reject non-media candidate dispatch
+        if: ${{ github.event_name == 'workflow_dispatch' && !inputs.media_enabled && !inputs.allow_no_video_diagnostic }}
+        shell: bash
+        run: |
+          echo 'No-video requires allow_no_video_diagnostic=true' >&2
+          exit 2
       - name: Ensure fast host-side checkpoint compressor is available
         shell: bash
         run: |
@@ -93,6 +126,13 @@ jobs:
           set -euo pipefail
           command -v readelf || { sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends binutils; }
           bash scripts/ci-probe-armv7-native-compat.sh target/wpe-producer-native-preflight
+      - name: Preserve native build preflight evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: wpe-native-preflight-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: target/wpe-producer-native-preflight/
+          if-no-files-found: ignore
       - name: Verify source pin and static runtime contract
         shell: bash
         run: |
@@ -176,9 +216,15 @@ jobs:
           timeout --signal=TERM --kill-after=120s 270m \
             docker run --rm --cidfile "$cidfile" --platform linux/arm/v7 \
               -e CI_SOURCE_SHA="$GITHUB_SHA" \
-              -e CI_WPE_RESUME="${{ inputs.resume_run_id != '' && '1' || '0' }}" \
-              -e CI_WPE_MEDIA="${{ github.event_name == 'workflow_dispatch' && inputs.media_enabled && '1' || '0' }}" \
+              -e CI_WPE_MEDIA="${{ (github.event_name != 'workflow_dispatch' || inputs.media_enabled) && '1' || '0' }}" \
+              -e CI_WPE_ALLOW_NO_VIDEO_DIAGNOSTIC="${{ github.event_name == 'workflow_dispatch' && inputs.allow_no_video_diagnostic && '1' || '0' }}" \
+              -e CI_WPE_DEPTH_PATCH="${{ (github.event_name != 'workflow_dispatch' || inputs.depth_patch) && '1' || '0' }}" \
+              -e CI_WPE_LIVE_PATCH="${{ github.event_name == 'workflow_dispatch' && inputs.live_patch && '1' || '0' }}" \
+              -e CI_WPE_BASELINE_JIT="${{ github.event_name == 'workflow_dispatch' && inputs.baseline_jit && '1' || '0' }}" \
+              -e CI_WPE_PRESENTATION_TRACE="${{ github.event_name == 'workflow_dispatch' && inputs.presentation_trace && '1' || '0' }}" \
+              -e CI_WPE_MEDIA_FOLLOWUP_TRACE="${{ github.event_name == 'workflow_dispatch' && inputs.media_followup_trace && '1' || '0' }}" \
               -e CI_WPE_GPU_GBM="${{ github.event_name == 'workflow_dispatch' && inputs.gpu_gbm_enabled && '1' || '0' }}" \
+              -e CI_WPE_RESUME="${{ inputs.resume_run_id != '' && '1' || '0' }}" \
               -v "$PWD:/work:ro" \
               -v "$PWD/target/wpe-producer-candidate:/out" \
               alpine:3.22 /bin/sh /work/scripts/ci-build-nurabrowser-wpe-musl.sh \
@@ -199,7 +245,14 @@ jobs:
             test "$builder_rc" -eq 0 || exit "$builder_rc"
             exit "$log_rc"
           fi
-          test -s target/wpe-producer-candidate/nurabrowser-wpe-musl-candidate.tar
+          if [[ "${{ inputs.media_enabled && '1' || '0' }}" = 1 ]]; then
+            test -s target/wpe-producer-candidate/nurabrowser-wpe-musl-candidate.tar
+          else
+            test -s target/wpe-producer-candidate/nurabrowser-wpe-musl-no-video-diagnostic-only.tar
+            test ! -e target/wpe-producer-candidate/nurabrowser-wpe-musl-candidate.tar
+            grep -Fx 'promotion=FORBIDDEN' target/wpe-producer-candidate/CANDIDATE-ONLY.txt
+          fi
+          (cd target/wpe-producer-candidate && sha256sum --strict -c SHA256SUMS.txt)
           grep -Fx 'runtime_qualification=UNQUALIFIED' \
             target/wpe-producer-candidate/CANDIDATE-ONLY.txt
           test ! -e target/wpe-producer-candidate/stage/usr/libexec/nuraloumi/browser/runtime.json
@@ -245,12 +298,15 @@ jobs:
         if: ${{ success() }}
         uses: actions/upload-artifact@v4
         with:
-          name: nurabrowser-wpe-musl-unqualified-${{ github.sha }}
+          name: nurabrowser-wpe-musl-${{ inputs.media_enabled && 'unqualified' || 'no-video-diagnostic-only' }}-${{ github.sha }}
           path: |
-            target/wpe-producer-candidate/nurabrowser-wpe-musl-candidate.tar
+            target/wpe-producer-candidate/nurabrowser-wpe-musl-${{ inputs.media_enabled && 'candidate' || 'no-video-diagnostic-only' }}.tar
             target/wpe-producer-candidate/CANDIDATE-ONLY.txt
             target/wpe-producer-candidate/SHA256SUMS.txt
             target/wpe-producer-candidate/STAGED-SHA256SUMS.txt
             target/wpe-producer-candidate/ALPINE-PACKAGES.txt
+            target/wpe-producer-candidate/SOURCE-PROFILE.txt
+            target/wpe-producer-candidate/GSTREAMER-VERSION.txt
+            target/wpe-producer-candidate/GSTREAMER-FACTORIES.txt
           if-no-files-found: error
           retention-days: 7

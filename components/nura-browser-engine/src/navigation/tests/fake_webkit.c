@@ -13,7 +13,7 @@ struct _WebKitWebViewClass { GObjectClass parent_class; };
 G_DEFINE_TYPE(WebKitWebView, webkit_web_view, G_TYPE_OBJECT)
 enum { PROP_0, PROP_URI, PROP_TITLE, PROP_IS_LOADING, PROP_COUNT };
 static GParamSpec *properties[PROP_COUNT];
-static guint load_signal;
+static guint load_signal, failure_signal;
 
 const gchar *
 webkit_web_view_get_uri(WebKitWebView *view)
@@ -71,6 +71,10 @@ webkit_web_view_class_init(WebKitWebViewClass *klass)
     load_signal = g_signal_new("load-changed", G_TYPE_FROM_CLASS(klass),
                                G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL,
                                G_TYPE_NONE, 1, G_TYPE_INT);
+    failure_signal = g_signal_new("load-failed", G_TYPE_FROM_CLASS(klass),
+                                  G_SIGNAL_RUN_LAST, 0,
+                                  g_signal_accumulator_true_handled, NULL, NULL,
+                                  G_TYPE_BOOLEAN, 3, G_TYPE_INT, G_TYPE_STRING, G_TYPE_ERROR);
 }
 static void
 webkit_web_view_init(WebKitWebView *view)
@@ -139,6 +143,17 @@ fake_webkit_finish_load(WebKitWebView *view)
 {
     webkit_web_view_stop_loading(view);
     g_signal_emit(view, load_signal, 0, WEBKIT_LOAD_FINISHED);
+}
+void
+fake_webkit_fail_load(WebKitWebView *view)
+{
+    gboolean handled = FALSE;
+    GError *error = g_error_new_literal(g_quark_from_static_string("fixture"), 1,
+                                         "fixture failure");
+    g_signal_emit(view, failure_signal, 0, WEBKIT_LOAD_STARTED,
+                  webkit_web_view_get_uri(view), error, &handled);
+    g_error_free(error);
+    fake_webkit_finish_load(view);
 }
 guint
 fake_webkit_reload_count(WebKitWebView *view) { return view->reloads; }

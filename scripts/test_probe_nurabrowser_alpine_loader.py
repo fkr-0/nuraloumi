@@ -26,6 +26,14 @@ class PrivateLoaderPreflightTests(unittest.TestCase):
                 "runtime_qualification=UNQUALIFIED\n"
                 "device_deployment=FORBIDDEN\n")
             self.assertEqual(producer_identity(producer), ("a" * 40, checksum))
+            original = marker.read_text()
+            for diagnostic in ("media_build_requested=0", "diagnostic_only=1", "promotion=FORBIDDEN"):
+                with self.subTest(diagnostic=diagnostic):
+                    marker.write_text(original + diagnostic + "\n")
+                    with self.assertRaisesRegex(ProbeError, "diagnostic-only"):
+                        producer_identity(producer)
+            marker.write_text(original + "media_build_requested=1\n")
+            self.assertEqual(producer_identity(producer), ("a" * 40, checksum))
             tarball.write_bytes(b"modified")
             with self.assertRaisesRegex(ProbeError, "checksum mismatch"):
                 producer_identity(producer)

@@ -7,6 +7,7 @@
 typedef struct {
     char *url;                  /* Owned, validated initial URI. */
     char *platform;             /* One of headless, wayland, drm. */
+    gboolean url_explicit;      /* Distinguish omitted URL from explicit blank. */
     gboolean no_control;
     guint exit_after_ms;        /* Zero disables the CI exit hook. */
 } NuraBrowserOptions;

@@ -60,6 +60,12 @@ def producer_identity(directory):
         if key in fields:
             raise ProbeError("duplicate producer marker key")
         fields[key] = value
+    # A diagnostic is not an ordinary media producer, even if its archive
+    # was renamed or supplied directly rather than selected through CI.
+    if (fields.get("media_build_requested", "1") != "1"
+            or fields.get("diagnostic_only", "0") != "0"
+            or "promotion" in fields):
+        raise ProbeError("diagnostic-only producer cannot enter normal intake")
     if (not HEX_COMMIT.fullmatch(fields.get("source_sha", ""))
             or fields.get("upstream_wpewebkit") != "2.54.2"
             or fields.get("target") != "armv7-unknown-linux-musleabihf"

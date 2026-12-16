@@ -183,28 +183,21 @@ The persistent panel is never part of transient-menu dismissal. When a
 panel-owned menu opens, NuraLoumi can place a transparent layer-shell backdrop
 behind that menu while leaving the panel strip uncovered.
 
-### `menu_dismissal.outside_press`
+### Menu dismissal
 
-Default: `true`.
-
-When enabled:
-
-- pointer press or touch-down on the transparent backdrop closes the transient
-  menu;
-- on the still-unqualified `WLR_RENDERER=gles2` + `MESA_LOADER_DRIVER_OVERRIDE=grate`
-  SL101 path, NuraLoumi deliberately suppresses the output-sized transparent
-  backdrop to avoid adding a full-screen alpha-composition pass to every menu;
-  blank-space presses inside the menu and close-after-action behavior remain
-  active;
-- pointer press or touch-down on blank, non-actionable space inside the menu
-  also closes it;
-- the static panel remains visible and interactive;
-- presses are ignored for dismissal while menu entry animation is still
-  blocking hit testing, preventing an opening animation from being mistaken for
-  a blank-space click.
-
-Set it to `false` to keep transient menus open until an explicit menu action,
-Escape/back navigation, or compositor close.
+- `outside_press = true`: a primary pointer press or touch-down on the
+  actual dismiss backdrop closes the transient menu.
+- `inside_blank_press = false` (default): blank space, padding, status and
+  disabled rows inside the menu do not close it. The optional legacy value
+  true restores blank-space dismissal, independent of outside presses.
+- `grate_backdrop = false` (default): preserve the existing Tegra20/Grate
+  GLES2 safety gate for the output-sized alpha backdrop. Set true explicitly
+  for a separately qualified Grate outside-touch session. Other renderers
+  retain normal outside dismissal.
+- The panel stays visible and interactive. Entry animation blocks item hit
+  testing; a gesture must start and finish on the same action target.
+- Adjustment, slider, toggle, submenu and tab actions keep the menu open.
+  Only successful one-shot navigation actions or explicit close dismiss it.
 
 ### `menu_dismissal.after_one_shot_action`
 
@@ -415,3 +408,17 @@ cargo run -p nuraloumi-shell --bin nuraloumi-menu -- --config examples/nuraloumi
 ```
 
 For deterministic menu/provider development, the existing fixtures under `examples/menu-fixtures/` remain available separately from user configuration.
+
+## Optional Tagesschau lite video
+
+For a newly started, qualified regular browser runtime:
+
+    NURABROWSER_LITE_VIDEO=1 WEBKIT_GST_ENABLE_HLS_SUPPORT=1 nuraloumi-browser
+
+Both flags are explicit opt-ins; no general WebKit/GStreamer environment
+forwarding is added. Native HLS support must actually be available, otherwise
+the site player is retained. The mode is off by default. A running engine is
+not reconfigured or restarted by opening another browser window; exit the
+owned browser session and start a fresh engine to change the mode. The
+private platform runtime and bitrate policy are independently qualified by
+the platform project.
