@@ -18,15 +18,20 @@ root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 image=sha256:e18040c4cd1ac5eaef09f3cc274d9e5047366e3bd3abd79ad7b053303d9cdb2c
 printf '%s  %s\n' f3284e19e47fcb5ac8c63c2e1c113dbd65b2423eb8a545f5b345707829004f56 "$archive" | sha256sum -c --status -
 printf "%s\n" "verified WPE 2.54.2 pinned archive f3284e19e47fcb5ac8c63c2e1c113dbd65b2423eb8a545f5b345707829004f56"
-docker run --rm --network none "$@" -e NURA_HOST_RENDER_NODE="$node" -e CI_WPE_MEDIA_FOLLOWUP_TRACE="$followup" --user "$(id -u):$(id -g)" -e HOME=/tmp \
+docker run --rm --pull never --network none "$@" -e NURA_HOST_RENDER_NODE="$node" -e CI_WPE_MEDIA_FOLLOWUP_TRACE="$followup" --user "$(id -u):$(id -g)" -e HOME=/tmp \
     -v "$root:/work:ro" -v "$archive:/source.tar.xz:ro" -w /work --entrypoint sh "$image" -eu -c '
 scratch=$(mktemp -d)
 export CI_WPE_DEPTH_PATCH=1 CI_WPE_LIVE_PATCH=0 CI_WPE_BASELINE_JIT=0 CI_WPE_PRESENTATION_TRACE=1
+sh scripts/wpe-source-profile.sh plan /work > "$scratch/plan"
 python3 - "$scratch" <<'"'"'PY'"'"'
 import pathlib, sys, tarfile
 root=pathlib.Path(sys.argv[1])
 paths=set()
-for patch in pathlib.Path("/work/patches/wpewebkit-2.54.2").glob("000[14567]-*.patch"):
+for line in (root / "plan").read_text().splitlines():
+    if not line.startswith("patch="):
+        continue
+    name = line.split()[0][6:]
+    patch = pathlib.Path("/work/patches/wpewebkit-2.54.2") / name
     for line in patch.read_text().splitlines():
         if line.startswith("--- a/"):
             paths.add("wpewebkit-2.54.2/"+line[6:])
@@ -40,10 +45,10 @@ with tarfile.open("/source.tar.xz") as archive:
 assert not paths, paths
 PY
 source="$scratch/wpewebkit-2.54.2"
-sh scripts/wpe-source-profile.sh plan /work > "$scratch/plan"
 sh scripts/wpe-source-profile.sh apply /work "$source" > "$scratch/applied"
 cmp "$scratch/plan" "$scratch/applied"
 cat "$scratch/applied"
+python3 scripts/test_webcodecs_gstreamer_dimensions.py "$source"
 CI_WPE_PRESENTATION_TRACE=0 CI_WPE_MEDIA_FOLLOWUP_TRACE=0 sh scripts/wpe-source-profile.sh plan /work > "$scratch/off"
 ! grep -q 0005-presentation "$scratch/off"
 if CI_WPE_PRESENTATION_TRACE=invalid sh scripts/wpe-source-profile.sh plan /work; then exit 1; fi
