@@ -1,0 +1,12 @@
+# G2 — qualify exact SHA-pinned NuraLoumi CI + WPE artifact handoff
+
+Parent OCP: NURALOUMI-20261129-SL101-CI-ARTIFACT-INTEGRATION-G1-170D9B-20261129-C914FE
+Generation G2; relength_remaining: 1; parallel: 1; priority 95.
+
+Continue G0 and G1, do not duplicate. Read AGENTS.md, ROADMAP.md, DESIGN.md, docs/ARCHITECTURE.md, docs/CONTRACTS.md, docs/AGENT-LANES.md, G0/G1 checkpoints, scripts/verify_sl101_ci_video_integration.py, scripts/verify_sl101_github_artifacts.py, scripts/verify_wpe_artifact_handoff.py and qualification docs. Poll Rust/WPE active owners and claims before modifications. Preserve all dirty changes. Own independent integration/evidence paths, not Rust or WPE implementation. Do not create legacy next.md.
+
+G1 delivered read-only original GitHub metadata checker + synthetic positive/falsifying tests (11 total tests green), live old-run negative `rust-not-green`. Actual old Rust CI 46192621230 red; WPE run 46192624297 successful but 53,071,372-byte artifact unqualified. Locally Clippy fixed at f25a10b but remote SHA green not established. Current local tree dirty with WPE owner's edits.
+
+Goal: deliver a NEW durable independently reproducible satisfaction-level artifact, ideally obtain actual source-reviewed clean SHA, remote Rust Clippy green and WPE qualified ABI/loader/plugin/decoder artifact, exact GitHub name/digest and SHA, and independently bound 60s SL101 page Play/compositor provenance if actually online and separately authorized. Only read-only remote inspection until clean reviewed source and collaborator permission for one upstream run; no push/trigger otherwise. Qualify ARMv7 musl VFPv3-D16 no NEON and media reuse-first. Synthetic fixtures are not device evidence. Use version-pinned candidate-only 60s runbook with protected Sway/WayVNC, identity, exclusive session, resource/thermal abort and rollback. No promotion/flash/reboot/deep suspend/30m soak.
+
+Mandatory artifact-or-follow-up contract (relength_remaining: 1, generation: G2): Deliver a NEW durable, independently reproducible satisfaction-level artifact with exact paths, positive and falsifying tests/source receipts. Never mislabel local green or fabricated device Play. If blocked, record smallest exact gap, attempted evidence and runnable acceptance test. Then create and actually dispatch exactly one canonical G3 child with remaining=0 only if native delivery confirmed; ambiguous delivery is UNSENT, do not duplicate or bypass. On complete checkpoint COMPLETE without child. Final canonical OCP checkpoint and receipt required.

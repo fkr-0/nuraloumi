@@ -44,6 +44,19 @@ launched inside a fresh Bubblewrap user/mount/PID/net/IPC/UTS namespace:
 The isolated fixture is **not a production NetworkProcess filter** and does
 not prove the WebKit helper's specific forbidden-syscall behavior.
 
+Independent `xdg-dbus-proxy 0.1.9` name-filter control, with its host
+session-bus source and a private temporary proxy socket:
+
+- `--filter` permits `org.freedesktop.DBus.GetId` (exit **0**).
+- The same proxy denies `RequestName(org.nura.SandboxDenied)`
+  (exit **1**, `ServiceUnknown`).
+- A separately started `--filter --own=org.nura.SandboxDenied` proxy
+  permits that exact `RequestName` (exit **0**, reply `uint32 1`).
+- Both proxy processes were terminated and their temporary sockets removed.
+  Logs are retained in `local-state/qualification/nura-native-20261127/dbus-proxy-negative/`.
+  This validates the filter mechanism **only**; WebKit's real NetworkProcess
+  is not yet wired through that proxy.
+
 ## Native live WPE and browser
 
 Evidence directories on device:
@@ -67,6 +80,14 @@ Evidence directories on device:
   5/5 10-second process/RSS/thermal samples, one Example Domain tab,
   all three roles alive, initial aggregate RSS about 403 MiB and CPU 40°C.
   Clean exit and compositor unchanged.
+
+Read-only `/proc/<pid>/maps` and live `/proc/<pid>/root` inode comparisons
+also **match** for NetworkProcess `libcrypto.so.3`/`libssl.so.3`,
+UI `libicuuc.so.76.1`, and WebProcess `libLLVM.so.23.1`/
+`libgallium-26.2.4.so`. This is native mapped-file provenance, not only
+host loader reachability. The three finished device runs and exact PNG frames
+are mirrored in the Git-ignored
+`local-state/qualification/nura-native-20261127/` within this repository.
 
 Representative 2026-11-27 live `/proc` snapshot, second 90-second run:
 
@@ -124,12 +145,15 @@ exit status and cleanup are independently verified.**
 2. **UI policy:** effective measured Seccomp filter compatible with nested
    WebKit Bubblewrap. A blanket deny of user namespaces/unshare would break
    the WebProcess launcher.
-3. **D-Bus:** no ambient bus is exposed, but a positive, name-restricted
-   `xdg-dbus-proxy` policy and its denied-name behavioral controls are
-   unqualified.
+3. **D-Bus:** no ambient bus is exposed; an independent
+   `xdg-dbus-proxy` allow/deny/allow-own contrast is now tested, but the
+   actual UI/Web/NetworkProcess proxy socket wiring, name allowlist and
+   real helper behavior are unqualified.
 4. **WebProcess behavior:** installed WebKit filter is observed, but its
    actual forbidden-syscall negative control remains unqualified.
-5. **Touch and browser shell:** physical touch event tracing, actual
+5. **Touch and browser shell:** Sway `seat0` sees the enabled
+   `Atmel_maXTouch_Touchscreen` (configured calibration matrix), but physical
+   touch event tracing, actual
    keyboard/touch navigation, error/recovery controls and broader UI chrome
    remain pending. None may be inferred from VNC pointer input or Sway's
    device inventory alone.

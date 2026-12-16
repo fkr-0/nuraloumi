@@ -1,6 +1,6 @@
-# NuraBrowser ARMv7/musl D16 combined closure — host-only result (2026-11-27)
+# NuraBrowser ARMv7/musl D16 combined closure — host + private Nura qualification (2026-11-27)
 
-**Decision: HOST LOADER / SELECTED DLOPEN PREFLIGHT PASS; DEVICE / RELEASE NO-GO.** This candidate is explicitly `UNQUALIFIED` and `device_deployment=FORBIDDEN`. No persistent SL101 services, packages, desktop entries or Wayland state were changed; the device only served files over authenticated read-only SCP.
+**Decision: HOST LOADER / SELECTED DLOPEN PASS; PRIVATE NURA WPE/HTTPS/WAYLAND PASS; RELEASE NO-GO.** This candidate remains explicitly `UNQUALIFIED` and `device_deployment=FORBIDDEN` for production. Following host-only assembly, the exact hash-pinned root was **privately staged and launched for owner-authorized native testing** under Bubblewrap. No installed SL101 services, production packages, desktop entries, current release symlink, compositor or WayVNC were changed.
 
 ## Recovered inputs and provenance
 
@@ -31,7 +31,9 @@ The graphics stage comprises `libEGL.so.1.0.0`, `libGLESv2.so.2.0.0`, `libgbm.so
 ## Still mandatory before native activation
 
 1. **Full ISA and source provenance:** the device Mesa26/LLVM23 objects are not independently source-rebuilt; conservative ELF attributes and a bounded subset of `dlopen` paths are not exhaustive full-opcode/plugin/JIT assurance.
-2. **WebKit process isolation:** launch actual WPEWebProcess and WPENetworkProcess under the intended namespaces, bubblewrap/seccomp filter, targeted D-Bus proxy and mount/socket policy; prove denial controls and clean exit on device.
-3. **End-to-end browser:** TLS/HTTPS, real page switch/navigation, Wayland pixels, touch, memory/temperature and 30-minute soak with crash recovery, supervised rollback and independent review.
+2. **WebKit process isolation:** actual `nurabrowser-core`, `WPEWebProcess` and `WPENetworkProcess` now launch natively with a private outer Bubblewrap; the WebProcess has a nested user/mount/net/PID namespace and live `Seccomp=2`/one filter. **UI and NetworkProcess still have `Seccomp=0`; NetworkProcess shares the UI user/mount/net namespaces and sees its Wayland/control sockets.** Source-level role separation, targeted D-Bus proxy/socket policy and actual helper syscall-denial tests remain mandatory.
+3. **End-to-end browser:** native HTTPS on `example.org` and `tagesschau.de`, `open/back/forward`, real 1280×800 Wayland page pixels and clean 90-second exits are now observed. Real hardware touchscreen events and robust recovery are **not** qualified. The supervised, strictly bounded 1,800-second one-tab soak is underway; **no success may be claimed until completed and independently checked**.
+
+The full device-native process evidence, real negative controls, Wayland pixel SHA-256 and live network-policy findings are in `docs/qualification/NURABROWSER-NURA-NATIVE-BWRAP-20261127.md`.
 
 There is **no `runtime.json`, no production activation and no release approval**. For prior crypto recovery, original build setup and earlier failure history see `docs/qualification/NURABROWSER-D16-PERSISTENT-RECOVERY-20261127.md`.
