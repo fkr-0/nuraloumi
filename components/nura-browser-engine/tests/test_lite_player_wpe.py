@@ -105,6 +105,8 @@ def run(row, enabled, display, malformed=False, unrelated=False, case="normal", 
                 assert state['siteClassPreserved'], state
                 if case == 'two':
                     assert state['interaction'] == [True, True, True, True, True], state
+                if case == 'redundant-events':
+                    assert state['interaction'] == [True] * 8, state
             result.update(state)
             if case == 'two':
                 v.evaluate_javascript(c2_script(), -1, WORLD, None, None, finish, None)
@@ -142,6 +144,39 @@ def run(row, enabled, display, malformed=False, unrelated=False, case="normal", 
             click(b);
             interaction.push(a.paused && !b.paused && states.get(a).pauses===2);
             interaction.push(!a.classList.contains('nura-lite-active') && b.classList.contains('nura-lite-active'));
+          } else if(v && CASE==='redundant-events') {
+            let paused=true, error=null;
+            const button=box.querySelector('button');
+            Object.defineProperty(v,'paused',{get:()=>paused});
+            Object.defineProperty(v,'error',{get:()=>error});
+            v.play=()=>{paused=false;return new Promise(()=>{});};
+            v.pause=()=>{paused=true;};
+            const observer=new MutationObserver(()=>{});
+            observer.observe(button,{attributes:true,attributeFilter:['aria-label'],childList:true});
+            const repeat=name=>{for(let i=0;i<64;i++)v.dispatchEvent(new Event(name));};
+            const count=()=>observer.takeRecords().length;
+            const state=(label,text)=>button.getAttribute('aria-label')===label && button.textContent===text;
+            repeat('pause');
+            interaction.push(count()===0 && state('Video abspielen','Video abspielen'));
+            button.click();
+            interaction.push(count()>0 && state('Video pausieren','Video wird geladen'));
+            repeat('play');
+            interaction.push(count()===0 && state('Video pausieren','Video wird geladen'));
+            button.click();
+            interaction.push(count()>0 && state('Video abspielen','Video abspielen'));
+            repeat('pause');
+            interaction.push(count()===0 && state('Video abspielen','Video abspielen'));
+            button.setAttribute('aria-label','external'); button.textContent='external';
+            count();
+            v.dispatchEvent(new Event('pause'));
+            interaction.push(count()>0 && state('Video abspielen','Video abspielen'));
+            button.click(); count();
+            paused=true; error={code:2}; v.dispatchEvent(new Event('error'));
+            const failed=button.getAttribute('aria-label');
+            interaction.push(count()>0 && failed.includes('erneut versuchen') && state(failed,failed));
+            repeat('error');
+            interaction.push(count()===0 && state(failed,failed));
+            observer.disconnect();
           } else if(v && CASE==='promise-race') {
             let paused=true, error=null;
             const requests=[];
@@ -218,8 +253,8 @@ def main():
         run(row, False, display)
     run(rows[0], True, display, malformed=True)
     run(rows[0], True, display, unrelated=True)
-    for case in ('populated','late-attributes','inline-bootstrap','two','promise-race'):
+    for case in ('populated','late-attributes','inline-bootstrap','two','promise-race','redundant-events'):
         run(rows[0], True, display, case=case)
-    print('PASS 15 WPE fixture cases')
+    print('PASS 16 WPE fixture cases')
 
 if __name__ == '__main__': main()
