@@ -191,6 +191,21 @@ fn launch_plan(root: &Path) -> Result<LaunchPlan, String> {
             "loader" => {
                 regular_file(root, name, true)?;
             }
+            "resource" => {
+                // Match the producer's canonical relative inventory names.
+                // Data resources must never extend executable or library paths.
+                if name.split('/').any(|part| matches!(part, "" | "." | "..")) {
+                    return Err("Unsafe browser resource inventory path".into());
+                }
+                let file = regular_file(root, name, false)?;
+                let metadata = fs::symlink_metadata(file)
+                    .map_err(|_| format!("Browser runtime resource missing: {name}"))?;
+                if metadata.permissions().mode() & 0o111 != 0 {
+                    return Err(format!(
+                        "Browser runtime resource must not be executable: {name}"
+                    ));
+                }
+            }
             _ => return Err("Unsupported or ambiguous browser runtime inventory role".into()),
         }
     }
@@ -567,6 +582,101 @@ mod tests {
         )
         .unwrap();
         assert!(launch_plan(&root).is_err());
+    }
+
+    // Synthetic inventory only: no installed runtime or qualification receipt.
+    fn append_resource(root: &Path, name: &str, role: &str) {
+        let path = root.join("runtime.json");
+        let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        manifest["files"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"path":name,"role":role,"sha256":"0".repeat(64)}));
+        fs::write(path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn resource_inventory_does_not_change_launch_paths() {
+        let temp = TemporaryTree::new();
+        let root = temp.directory("bundle");
+        fixture_bundle(&root);
+        let before = launch_plan(&root).unwrap();
+        let resource = root.join("share/wpe/data.bin");
+        fs::create_dir_all(resource.parent().unwrap()).unwrap();
+        for dir in [root.join("share"), root.join("share/wpe")] {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        fs::write(&resource, b"ordinary test data").unwrap();
+        fs::set_permissions(&resource, fs::Permissions::from_mode(0o644)).unwrap();
+        append_resource(&root, "share/wpe/data.bin", "resource");
+        let after = launch_plan(&root).unwrap();
+        assert_eq!(before.engine, after.engine);
+        assert_eq!(before.helper_paths, after.helper_paths);
+        assert_eq!(before.library_paths, after.library_paths);
+        assert_eq!(before.webprocess_dir, after.webprocess_dir);
+    }
+
+    #[test]
+    fn resource_inventory_rejects_invalid_entries() {
+        for case in [
+            "missing",
+            "executable",
+            "writable",
+            "symlink",
+            "directory",
+            "traversal",
+            "duplicate",
+            "alias_slash",
+            "alias_dot",
+            "unknown",
+        ] {
+            let temp = TemporaryTree::new();
+            let root = temp.directory("bundle");
+            fixture_bundle(&root);
+            let dir = root.join("share");
+            fs::create_dir(&dir).unwrap();
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+            let file = dir.join("data.bin");
+            let mut name = "share/data.bin";
+            let mut role = "resource";
+            match case {
+                "missing" => {}
+                "symlink" => std::os::unix::fs::symlink(root.join("lib/libWPE.so"), &file).unwrap(),
+                "directory" => fs::create_dir(&file).unwrap(),
+                "traversal" => name = "share/../lib/libWPE.so",
+                "duplicate" => name = "lib/libWPE.so",
+                _ => {
+                    fs::write(&file, b"ordinary test data").unwrap();
+                    let mode = match case {
+                        "executable" => 0o755,
+                        "writable" => 0o666,
+                        _ => 0o644,
+                    };
+                    fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+                    match case {
+                        "unknown" => role = "unknown",
+                        "alias_slash" => name = "share//data.bin",
+                        "alias_dot" => name = "share/./data.bin",
+                        _ => {}
+                    }
+                }
+            }
+            append_resource(&root, name, role);
+            let expected = match case {
+                "missing" => "Browser runtime file missing:",
+                "executable" => "Browser runtime resource must not be executable:",
+                "writable" | "directory" => "Browser runtime",
+                "symlink" => "Browser runtime path is a symlink:",
+                "traversal" | "alias_slash" | "alias_dot" => {
+                    "Unsafe browser resource inventory path"
+                }
+                "duplicate" => "Duplicate browser runtime inventory file",
+                "unknown" => "Unsupported or ambiguous browser runtime inventory role",
+                _ => unreachable!(),
+            };
+            let error = launch_plan(&root).err().unwrap();
+            assert!(error.starts_with(expected), "{case}: {error}");
+        }
     }
 
     #[test]
