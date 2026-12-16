@@ -1,0 +1,6 @@
+patching file Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.h
+patching file Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
+loaded no-op preserved: 0 allowed=0 invalidations=1 transitions=0
+active cancellation invalidates: 1
+cancel lifecycle negative exit= 1
+generated source: load resets pending flags without settling promise; direct error does not settle; eligibility reads raw GST_STATE

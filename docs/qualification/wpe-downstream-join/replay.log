@@ -1,0 +1,108 @@
+Archive pinned; extracted 44 members, 1600668 bytes
+{
+  "Source/WebCore/platform/graphics/egl/GLContext.cpp": {
+    "after": "d6b5f1d6b2af69b04db5ee8cae4cf5c7658e349f0eeec08979f212c01edf7e98",
+    "before": "85cdc0f24947d16cc8c3eac275192d3e5140948bb1827cfd2e8011a19475106d",
+    "independent": "d6b5f1d6b2af69b04db5ee8cae4cf5c7658e349f0eeec08979f212c01edf7e98",
+    "lane": "pbuffer"
+  },
+  "Source/WebCore/platform/graphics/egl/GLContext.h": {
+    "after": "768467fc019a31b8624ca4d93294b82e0e960b57b748595b8966f5b5f77ea61a",
+    "before": "dd64e7d8f175ab11506210ce13df25e9ea8a74a3d9e9f50ea25a207ffdb25f71",
+    "independent": "768467fc019a31b8624ca4d93294b82e0e960b57b748595b8966f5b5f77ea61a",
+    "lane": "pbuffer"
+  },
+  "Source/WebCore/platform/graphics/egl/GLDisplay.cpp": {
+    "after": "ca72067738165531e1346104a7aa39731ba47b7d45ba98fbaf42a3101cabd5d0",
+    "before": "4292d52d67d77720ddaf3d494ecd4c4f1582a980d924e79d0eb55bf1c2ef7add",
+    "independent": "ca72067738165531e1346104a7aa39731ba47b7d45ba98fbaf42a3101cabd5d0",
+    "lane": "pbuffer"
+  },
+  "Source/WebCore/platform/graphics/egl/PlatformDisplaySurfaceless.cpp": {
+    "after": "eb4e7415f6077ccfdb6dc93c778e1937f8702f98626d14d7f85c259ff3b51242",
+    "before": "c210058edaa25a633b05f612438700829fb1076a4e1fb1ced2924a4e4c8bbe42",
+    "independent": "eb4e7415f6077ccfdb6dc93c778e1937f8702f98626d14d7f85c259ff3b51242",
+    "lane": "factory"
+  },
+  "Source/WebCore/platform/graphics/gbm/DRMDevice.h": {
+    "after": "5f905d366b5b4c119972120c2d7175bf6a38572b41564184f9099fb3b7020583",
+    "before": "766fbca3d12b2482fd61b9dbcd34baae784e176fbdf0eef777fe2a281cd43aea",
+    "independent": "5f905d366b5b4c119972120c2d7175bf6a38572b41564184f9099fb3b7020583",
+    "lane": "drm"
+  },
+  "Source/WebCore/platform/graphics/gbm/DRMDeviceManager.cpp": {
+    "after": "48e4a1e17b78390b327c912ac193d6108f62a959e32c03b840b8c9263d13bfbd",
+    "before": "1fef3f50e2346ed839821d8988c2485f72c9436a90400a3266aa77ccae9b087c",
+    "independent": "48e4a1e17b78390b327c912ac193d6108f62a959e32c03b840b8c9263d13bfbd",
+    "lane": "drm"
+  },
+  "Source/WebCore/platform/graphics/gbm/GBMDevice.cpp": {
+    "after": "3fd828decaf8d609f816e0191c21d7125f3d39b602c139a78cd1462d68fd4a75",
+    "before": "041a91a3e19d43151fada0d65ef14535fdf13b0529a168741da9f733db17a524",
+    "independent": "3fd828decaf8d609f816e0191c21d7125f3d39b602c139a78cd1462d68fd4a75",
+    "lane": "drm"
+  },
+  "Source/WebCore/platform/graphics/gbm/GBMDevice.h": {
+    "after": "90080745cb83910c034132f669555daf53126bd1e6fe0bd3563c7907094a4770",
+    "before": "be96b7aff635e98e01418d11defd559bbc0d1ff5fb225c6b7f87ecd86643dd65",
+    "independent": "90080745cb83910c034132f669555daf53126bd1e6fe0bd3563c7907094a4770",
+    "lane": "drm"
+  },
+  "Source/WebCore/platform/graphics/gbm/PlatformDisplayGBM.cpp": {
+    "after": "bc2c16a6f76e8c11ed80409b663cda23f98572d554688938f2c071c8795c5e13",
+    "before": "53db05826c2a7d6cc09db50fdec9c9dce17d0dea78cd183f580a993bb0472696",
+    "independent": "6938cae9c721b63d83bd1ad3deb7407fdea43c3af9da5dd6989be4c150db2364",
+    "lane": "factory"
+  },
+  "Source/WebKit/UIProcess/glib/DRMMainDevice.cpp": {
+    "after": "3b5395bb646c4f0c0162a9388ab06d4e6e79bbfff3b3143b2e214ff103c083c4",
+    "before": "c633f4ac9ea06372c91b5bdfcf769623d2f364e5fdfd8cd33e42a38aa939d38f",
+    "independent": "3b5395bb646c4f0c0162a9388ab06d4e6e79bbfff3b3143b2e214ff103c083c4",
+    "lane": "drm"
+  },
+  "Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp": {
+    "after": "35e9f0bdbbc2f92b21e5de405161d31434e744a85ce423760b19db09dfcaebd8",
+    "before": "4c9411e46c67d3a657390d751139e804c8125c256300ca6220a9acd9df9c0f41",
+    "independent": "35e9f0bdbbc2f92b21e5de405161d31434e744a85ce423760b19db09dfcaebd8",
+    "lane": "drm"
+  },
+  "Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.h": {
+    "after": "7345901d736b1ea41437f352202576cb24ffe88a97c84b6e7c068fb93494218d",
+    "before": "a495ae79e1b87b1ee48f7e93879ef1daf5aaf01433a59d11577738208cf40825",
+    "independent": "7345901d736b1ea41437f352202576cb24ffe88a97c84b6e7c068fb93494218d",
+    "lane": "drm"
+  }
+}
+Exact independent source hashes; 12 non-overlapping changes; one explicit join-only guard delta; idempotence PASS
+All 12 changed files: pristine and post-apply drift rejected without writes; sibling negatives prepared
+profile 000 exact changed paths and repeat rejection PASS
+profile 001 exact changed paths and repeat rejection PASS
+profile 010 exact changed paths and repeat rejection PASS
+profile 011 exact changed paths and repeat rejection PASS
+profile 100 exact changed paths and repeat rejection PASS
+profile 101 exact changed paths and repeat rejection PASS
+profile 110 exact changed paths and repeat rejection PASS
+profile 111 exact changed paths and repeat rejection PASS
+Docker image: sha256:59ad1c5ce0d00512810a28a7c0811c29378603ef7ef897b028c13de7762f126d
+factory final: 216/216 injected cases passed; exit=0
+factory without-factory: 82/216 injected cases passed; exit=1
+factory final: 27/27 transport cases across four profiles; exit=0
+drm final: 93/93 policy cases passed; failures=[]; exit=0
+drm without-drm: 49/93 policy cases passed; exit=0
+pbuffer final: 15/15 policy cases passed; exit=0
+pbuffer without-pbuffer: 13/15 policy cases passed; exit=1
+cold PASS
+external-native PASS
+valid-native-tracker PASS
+stale-native-tracker PASS
+logical-angle-tracker PASS
+5/5 cross-lane startup cases passed
+join final: exit=0
+cold PASS
+external-native PASS
+valid-native-tracker PASS
+stale-native-tracker FAIL
+logical-angle-tracker FAIL
+3/5 cross-lane startup cases passed
+join without-join-guard: exit=1
+SOURCE + DOCKER MOCK REPLAY PASS; native software NOT QUALIFIED

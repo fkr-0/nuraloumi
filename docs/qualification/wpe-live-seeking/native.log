@@ -1,0 +1,83 @@
+CASE live-sliding
+fixture stage=0 segments=0:6 endlist=False
+fixture stage=0 segments=0:6 endlist=False
+fixture stage=0 segments=0:6 endlist=False
+fixture stage=0 segments=0:6 endlist=False
+fixture stage=1 segments=2:8 endlist=False
+fixture stage=1 segments=2:8 endlist=False
+fixture stage=1 segments=2:8 endlist=False
+fixture stage=1 segments=2:8 endlist=False
+fixture stage=2 segments=4:10 endlist=False
+fixture stage=2 segments=4:10 endlist=False
+fixture stage=2 segments=4:10 endlist=False
+fixture stage=2 segments=4:10 endlist=False
+fixture stage=3 segments=6:12 endlist=True
+initial_state_return=2
+state=NULL -> READY pending=PLAYING
+bus=DURATION_CHANGED
+bus=DURATION_CHANGED
+bus=DURATION_CHANGED
+bus=DURATION_CHANGED
+bus=DURATION_CHANGED
+state=READY -> PAUSED pending=PLAYING
+query=1 duration_ok=1 duration_format=time duration_ns=-1 seeking_ok=1 seeking_format=time seekable=1 start_ns=0 stop_ns=3000000000 classification=live-window elapsed_us=100
+state=PAUSED -> PLAYING pending=VOID_PENDING
+query=2 duration_ok=1 duration_format=time duration_ns=-1 seeking_ok=1 seeking_format=time seekable=1 start_ns=0 stop_ns=3000000000 classification=live-window elapsed_us=64
+query=3 duration_ok=1 duration_format=time duration_ns=-1 seeking_ok=1 seeking_format=time seekable=1 start_ns=0 stop_ns=3000000000 classification=live-window elapsed_us=61
+query=4 duration_ok=1 duration_format=time duration_ns=-1 seeking_ok=1 seeking_format=time seekable=1 start_ns=0 stop_ns=3000000000 classification=live-window elapsed_us=56
+bus=DURATION_CHANGED
+bus=DURATION_CHANGED
+query=5 duration_ok=1 duration_format=time duration_ns=-1 seeking_ok=1 seeking_format=time seekable=1 start_ns=2000000000 stop_ns=5000000000 classification=live-window elapsed_us=99
+query=6 duration_ok=1 duration_format=time duration_ns=-1 seeking_ok=1 seeking_format=time seekable=1 start_ns=2000000000 stop_ns=5000000000 classification=live-window elapsed_us=56
+query=7 duration_ok=1 duration_format=time duration_ns=-1 seeking_ok=1 seeking_format=time seekable=1 start_ns=2000000000 stop_ns=5000000000 classification=live-window elapsed_us=73
+query=8 duration_ok=1 duration_format=time duration_ns=-1 seeking_ok=1 seeking_format=time seekable=1 start_ns=2000000000 stop_ns=5000000000 classification=live-window elapsed_us=88
+bus=DURATION_CHANGED
+bus=DURATION_CHANGED
+query=9 duration_ok=1 duration_format=time duration_ns=-1 seeking_ok=1 seeking_format=time seekable=1 start_ns=4000000000 stop_ns=7000000000 classification=live-window elapsed_us=87
+query=10 duration_ok=1 duration_format=time duration_ns=-1 seeking_ok=1 seeking_format=time seekable=1 start_ns=4000000000 stop_ns=7000000000 classification=live-window elapsed_us=65
+query=11 duration_ok=1 duration_format=time duration_ns=-1 seeking_ok=1 seeking_format=time seekable=1 start_ns=4000000000 stop_ns=7000000000 classification=live-window elapsed_us=61
+query=12 duration_ok=1 duration_format=time duration_ns=-1 seeking_ok=1 seeking_format=time seekable=1 start_ns=4000000000 stop_ns=7000000000 classification=live-window elapsed_us=66
+bus=DURATION_CHANGED
+bus=EOS
+summary queries=12 finite=0 live=12 unavailable=0 eos=1 error=0 max_main_loop_gap_us=100330
+CASE finite-vod
+initial_state_return=2
+state=NULL -> READY pending=PLAYING
+bus=DURATION_CHANGED
+bus=DURATION_CHANGED
+bus=DURATION_CHANGED
+bus=DURATION_CHANGED
+bus=DURATION_CHANGED
+bus=DURATION_CHANGED
+bus=DURATION_CHANGED
+bus=DURATION_CHANGED
+bus=DURATION_CHANGED
+bus=DURATION_CHANGED
+bus=DURATION_CHANGED
+bus=DURATION_CHANGED
+bus=DURATION_CHANGED
+bus=DURATION_CHANGED
+bus=DURATION_CHANGED
+state=READY -> PAUSED pending=PLAYING
+query=1 duration_ok=1 duration_format=time duration_ns=12000000000 seeking_ok=1 seeking_format=time seekable=1 start_ns=0 stop_ns=12000000000 classification=finite elapsed_us=217
+state=PAUSED -> PLAYING pending=VOID_PENDING
+bus=DURATION_CHANGED
+query=2 duration_ok=1 duration_format=time duration_ns=12000000000 seeking_ok=1 seeking_format=time seekable=1 start_ns=0 stop_ns=12000000000 classification=finite elapsed_us=102
+query=3 duration_ok=1 duration_format=time duration_ns=12000000000 seeking_ok=1 seeking_format=time seekable=1 start_ns=0 stop_ns=12000000000 classification=finite elapsed_us=105
+query=4 duration_ok=1 duration_format=time duration_ns=12000000000 seeking_ok=1 seeking_format=time seekable=1 start_ns=0 stop_ns=12000000000 classification=finite elapsed_us=125
+query=5 duration_ok=1 duration_format=time duration_ns=12000000000 seeking_ok=1 seeking_format=time seekable=1 start_ns=0 stop_ns=12000000000 classification=finite elapsed_us=167
+query=6 duration_ok=1 duration_format=time duration_ns=12000000000 seeking_ok=1 seeking_format=time seekable=1 start_ns=0 stop_ns=12000000000 classification=finite elapsed_us=278
+summary queries=6 finite=6 live=0 unavailable=0 eos=0 error=0 max_main_loop_gap_us=100288
+CASE nonseekable
+initial_state_return=2
+state=NULL -> READY pending=PLAYING
+state=READY -> PAUSED pending=PLAYING
+query=1 duration_ok=1 duration_format=time duration_ns=-1 seeking_ok=1 seeking_format=time seekable=1 start_ns=0 stop_ns=-1 classification=unavailable elapsed_us=20
+state=PAUSED -> PLAYING pending=VOID_PENDING
+query=2 duration_ok=1 duration_format=time duration_ns=-1 seeking_ok=1 seeking_format=time seekable=1 start_ns=0 stop_ns=-1 classification=unavailable elapsed_us=51
+query=3 duration_ok=1 duration_format=time duration_ns=-1 seeking_ok=1 seeking_format=time seekable=1 start_ns=0 stop_ns=-1 classification=unavailable elapsed_us=34
+query=4 duration_ok=1 duration_format=time duration_ns=-1 seeking_ok=1 seeking_format=time seekable=1 start_ns=0 stop_ns=-1 classification=unavailable elapsed_us=53
+query=5 duration_ok=1 duration_format=time duration_ns=-1 seeking_ok=1 seeking_format=time seekable=1 start_ns=0 stop_ns=-1 classification=unavailable elapsed_us=29
+query=6 duration_ok=1 duration_format=time duration_ns=-1 seeking_ok=1 seeking_format=time seekable=1 start_ns=0 stop_ns=-1 classification=unavailable elapsed_us=23
+summary queries=6 finite=0 live=0 unavailable=6 eos=0 error=0 max_main_loop_gap_us=100318
+control failures: []

@@ -1,0 +1,212 @@
+name: SL101 browser runtime composition (unqualified)
+
+# Optional platform adapter. The ordinary WebKit build and generic app CI
+# never depend on this job or on SL101 artifacts.
+on:
+  workflow_run:
+    workflows: ["NuraBrowser WPE ARMv7 musl candidate"]
+    types: [completed]
+    branches: [main, ci/presentation-boundary-20261205]
+  workflow_dispatch:
+    inputs:
+      producer_run_id:
+        description: Exact successful WPE producer run ID
+        required: true
+        type: string
+      historical_control:
+        description: Rehearse exact old run 46558641057; no candidate upload
+        required: false
+        type: boolean
+        default: false
+
+      presentation_diagnostic:
+        description: Admit only approved presentation producer 47464892907
+        required: false
+        type: boolean
+        default: false
+
+      media_followup_diagnostic:
+        description: Admit reviewed W7/W8 profile from explicit successful producer run
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: sl101-browser-composition-${{ github.event.workflow_run.id || inputs.producer_run_id }}
+  cancel-in-progress: false
+
+jobs:
+  compose:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'workflow_dispatch' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       (github.event.workflow_run.head_branch == 'main' ||
+        (github.event.workflow_run.head_branch == 'ci/presentation-boundary-20261205' &&
+         format('{0}', github.event.workflow_run.id) == '47464892907' &&
+         github.event.workflow_run.head_sha == 'fc8a5242284fc6b3c571c76af9f4ee1d0a037223')))
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    env:
+      PRODUCER_RUN: ${{ github.event.workflow_run.id || inputs.producer_run_id }}
+      HISTORICAL_CONTROL: ${{ github.event_name == 'workflow_dispatch' && inputs.historical_control && '1' || '0' }}
+      PRESENTATION_DIAGNOSTIC: ${{ ((github.event_name == 'workflow_dispatch' && inputs.presentation_diagnostic) || (github.event_name == 'workflow_run' && format('{0}', github.event.workflow_run.id) == '47464892907')) && '1' || '0' }}
+      MEDIA_FOLLOWUP_DIAGNOSTIC: ${{ github.event_name == 'workflow_dispatch' && inputs.media_followup_diagnostic && '1' || '0' }}
+      PLATFORM_COMMIT: 276dd215beff7705a05f4252c2beb63b04f563da
+      PLATFORM_ASSET: https://github.com/fkr-0/sl101_linux/releases/download/ci-grate0098-inputs-v1/sl101-grate0098-ci-inputs.tar.gz
+      ARM_IMAGE: alpine@sha256:1d6c98b14f1e5d3f684835947bbd4b2188cd767e6b7e928e8ab35538be7099cd
+      # Exact ARM64 manifest of tonistiigi/binfmt:qemu-v9.2.2. Only arm is registered.
+      BINFMT_IMAGE: tonistiigi/binfmt@sha256:d5d07b19bbe9750882d96e34f503373ed739bc98684dbbf24474fe9cac7d7c49
+    steps:
+      - name: Prove ARMv7 execution and nested chroot before artifact access
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p lane/results
+          test "$(uname -m)" = aarch64
+          docker pull --platform linux/arm/v7 "$ARM_IMAGE"
+          probe() {
+            docker run --rm --pull=never --platform linux/arm/v7 --network none \
+              --read-only --cap-drop ALL --cap-add SYS_CHROOT --cap-add DAC_OVERRIDE \
+              --security-opt no-new-privileges --pids-limit 32 --memory 128m \
+              -e QEMU_CPU=cortex-a9,neon=off,vfp-d32=off \
+              --entrypoint /bin/sh "$ARM_IMAGE" -ec '
+                test "$(od -An -tu1 -j18 -N2 /bin/busybox | xargs)" = "40 0"
+                /usr/sbin/chroot / /bin/sh -ec "echo ARMV7_NESTED_EXEC_PASS"
+              '
+          }
+          # On ARM64 hosted runners AArch32 EL0 availability varies. A successful
+          # shell AND nested exec is required; never mask a real loader/test failure.
+          if probe > lane/results/armv7-native-probe.log 2>&1; then
+            mode=native_or_preconfigured
+          else
+            cat lane/results/armv7-native-probe.log
+            grep -qi 'exec format error' lane/results/armv7-native-probe.log || exit 1
+            docker pull --platform linux/arm64 "$BINFMT_IMAGE"
+            # Trusted pinned installer runs before any downloaded WPE code.
+            docker run --rm --pull=never --privileged --network none \
+              --platform linux/arm64 "$BINFMT_IMAGE" --install arm \
+              | tee lane/results/binfmt-install.log
+            cat /proc/sys/fs/binfmt_misc/qemu-arm | tee lane/results/binfmt-arm.txt
+            grep -q '^enabled$' lane/results/binfmt-arm.txt
+            grep -Eq '^flags:.*F' lane/results/binfmt-arm.txt
+            if ! probe > lane/results/armv7-emulated-probe.log 2>&1; then
+              cat lane/results/armv7-emulated-probe.log; exit 1
+            fi
+            mode=qemu_arm
+          fi
+          cat lane/results/armv7-*-probe.log
+          grep -qx ARMV7_NESTED_EXEC_PASS lane/results/armv7-*-probe.log || {
+            grep -h -x ARMV7_NESTED_EXEC_PASS lane/results/armv7-*-probe.log;
+          }
+          printf 'ARMV7_EXECUTION_MODE=%s\n' "$mode" | tee lane/results/armv7-execution.txt
+
+      - name: Fetch immutable platform-owned recipe
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: fkr-0/sl101_linux
+          ref: 276dd215beff7705a05f4252c2beb63b04f563da
+          path: platform-source
+          persist-credentials: false
+
+      - name: Test recipe and admit exact trusted producer
+        id: admit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C platform-source rev-parse HEAD)" = "$PLATFORM_COMMIT"
+          recipe=platform-source/performance/integration/browser-runtime
+          python3 -B -m unittest discover -s "$recipe" -p 'test_*.py'
+          [[ "$PRODUCER_RUN" =~ ^[1-9][0-9]{0,18}$ ]]
+          mkdir -p lane/wpe lane/results
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PRODUCER_RUN" > lane/run.json
+          flags=()
+          if [[ "$HISTORICAL_CONTROL" == 1 ]]; then flags+=(--historical); fi
+          if [[ "$PRESENTATION_DIAGNOSTIC" == 1 ]]; then flags+=(--diagnostic); fi
+          if [[ "$MEDIA_FOLLOWUP_DIAGNOSTIC" == 1 ]]; then flags+=(--followup); fi
+          source_sha=$(python3 -B "$recipe/ci_bundle.py" admit \
+            --run lane/run.json --run-id "$PRODUCER_RUN" "${flags[@]}")
+          artifact="nurabrowser-wpe-musl-unqualified-$source_sha"
+          gh run download "$PRODUCER_RUN" --repo "$GITHUB_REPOSITORY" \
+            --name "$artifact" --dir lane/wpe
+          printf 'source_sha=%s\nhistorical=%s\ndiagnostic=%s\nfollowup=%s\n' "$source_sha" "$HISTORICAL_CONTROL" "$PRESENTATION_DIAGNOSTIC" "$MEDIA_FOLLOWUP_DIAGNOSTIC" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch sealed inputs and compose private ARMv7 root
+        shell: bash
+        run: |
+          set -euo pipefail
+          recipe=platform-source/performance/integration/browser-runtime
+          curl --fail --location --retry 3 --connect-timeout 20 --max-time 300 \
+            "$PLATFORM_ASSET" --output lane/platform.tar.gz
+          flags=()
+          if [[ "$HISTORICAL_CONTROL" == 1 ]]; then flags+=(--historical); fi
+          if [[ "$PRESENTATION_DIAGNOSTIC" == 1 ]]; then flags+=(--diagnostic); fi
+          if [[ "$MEDIA_FOLLOWUP_DIAGNOSTIC" == 1 ]]; then flags+=(--followup); fi
+          python3 -B "$recipe/ci_bundle.py" assemble \
+            --run lane/run.json --run-id "$PRODUCER_RUN" "${flags[@]}" \
+            --seed lane/platform.tar.gz --inputs lane/inputs --wpe lane/wpe \
+            --output lane/assembled --receipt lane/receipt.json
+
+      - name: Isolated ARMv7 loader, factories and matched decode
+        shell: bash
+        run: |
+          set -euo pipefail
+          recipe="$PWD/platform-source/performance/integration/browser-runtime"
+          test -s lane/results/armv7-execution.txt
+          docker run --rm --pull=never --platform linux/arm/v7 --network none \
+            -e QEMU_CPU=cortex-a9,neon=off,vfp-d32=off \
+            --read-only --cap-drop ALL --cap-add SYS_CHROOT --cap-add MKNOD --cap-add DAC_OVERRIDE \
+            --security-opt no-new-privileges --pids-limit 128 --memory 1g \
+            --tmpfs /candidate/tmp:rw,exec,size=128m --tmpfs /candidate/dev:rw,dev,size=4m \
+            -v "$PWD/lane/assembled/root:/candidate:ro" \
+            -v "$PWD/lane/inputs/fixture.mp4:/action.mp4:ro" \
+            -v "$PWD/lane/results:/results:rw" -v "$recipe/host-test.sh:/test.sh:ro" \
+            --entrypoint /bin/sh "$ARM_IMAGE" /test.sh synthetic 2>&1 | tee lane/results/run.log
+          python3 -B "$recipe/ci_bundle.py" finalize \
+            --output lane/assembled --receipt lane/receipt.json --results lane/results
+
+      - name: Package exact verified runtime (never historical control)
+        if: steps.admit.outputs.historical == '0'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir lane/dist
+          archive=sl101-wpe-grate0098-unqualified.tar.gz
+          if [[ "$PRESENTATION_DIAGNOSTIC" == 1 ]]; then archive=sl101-wpe-grate0098-presentation-diagnostic-unqualified.tar.gz; fi
+          if [[ "$MEDIA_FOLLOWUP_DIAGNOSTIC" == 1 ]]; then archive=sl101-wpe-grate0098-media-followup-diagnostic-unqualified.tar.gz; fi
+          cp lane/receipt.json lane/assembled/host-acceptance.json
+          cp lane/inputs/publication.json lane/assembled/platform-publication.json
+          tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
+            -C lane/assembled -cf - root manifest.json base-lock.json \
+            host-acceptance.json platform-publication.json | gzip -n -6 \
+            > "lane/dist/$archive"
+          (cd lane/dist && sha256sum "$archive" > SHA256SUMS.txt)
+          cp lane/receipt.json lane/dist/receipt.json
+
+      - name: Upload combined nondeployable candidate
+        if: steps.admit.outputs.historical == '0'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sl101-wpe-grate0098-${{ steps.admit.outputs.followup == '1' && 'media-followup-diagnostic-' || steps.admit.outputs.diagnostic == '1' && 'presentation-diagnostic-' || '' }}unqualified-${{ steps.admit.outputs.source_sha }}-${{ github.run_id }}
+          path: lane/dist/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - name: Retain diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sl101-composition-evidence-${{ github.run_id }}
+          path: |
+            lane/receipt.json
+            lane/results/
+          if-no-files-found: warn
+          retention-days: 14

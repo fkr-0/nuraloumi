@@ -4,6 +4,30 @@ All notable user-visible changes to NuraLoumi are recorded here.
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-06
+
+### Fixed
+
+- Separate outside-touch dismissal from blank space inside menus. Keep menus
+  open for non-actionable rows, adjustments, toggles, tabs and submenus.
+- Clear stale touch targets when a touch ID is reused, and restrict backdrop
+  pointer dismissal to the primary button.
+- Preserve the existing Grate graphics safety gate, with an explicit opt-in
+  for separately qualified outside-touch backdrop trials.
+
+### Added
+
+- Opt-in hardware observer feedback for debounced slider open/close transitions
+  and measured brightness and volume percentages, including key repeats.
+- Bounded notification backpressure handling, retaining ordered slider
+  transitions and coalescing stale queued level feedback.
+
+### Qualification boundary
+
+- Host-tested release; physical Grate backdrop behavior, hardware mappings,
+  toast visibility and persistent observer activation remain unqualified.
+- No device deployment or automatic activation is implied by this tag.
+
 ## [0.0.8-rc.2] - 2026-11-21
 
 ### Added

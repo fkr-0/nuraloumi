@@ -1,0 +1,57 @@
+valid native TIME window: PASS
+first live duration notice: PASS
+pending/throttle coalescing: PASS
+sliding refresh: PASS
+failed refresh revokes: PASS
+failed refresh does not pretend finite: PASS
+negative start: PASS
+empty window: PASS
+nonseekable: PASS
+wrong seeking format: PASS
+wrong duration format: PASS
+negative malformed duration: PASS
+unbounded stop: PASS
+finite typed duration: PASS
+finite VOD no artificial duration notice: PASS
+same element reload rejects old callback: PASS
+old completion cannot clear new pending: PASS
+new generation publishes its range: PASS
+async redirect fence rejects queued answer: PASS
+unacknowledged current URI fails closed: PASS
+acknowledged redirect retries: PASS
+off-main media boundary rejects old callback: PASS
+media boundary retry: PASS
+live-to-finite: PASS
+cancel/READY: PASS
+teardown: PASS
+direct error: PASS
+EOS: PASS
+MSE: PASS
+MediaStream: PASS
+suspension: PASS
+disabled no query: PASS
+before preroll no query: PASS
+expired cache inaccessible while query hangs: PASS
+hung calls bounded to two: PASS
+expired old callback leaves newer pending: PASS
+retry after physical slot drains: PASS
+out-of-order completion cannot replace newer range: PASS
+explicit retained GstElement outlives player: PASS
+weak teardown and destroy notify release: PASS
+global bounded admission: PASS
+global slots released: PASS
+clamp lower boundary: PASS
+clamp upper boundary: PASS
+reverse seek window start: PASS
+reverse seek zero-length rejected: PASS
+invalid seek rejected: PASS
+infinite seek rejected: PASS
+negative seek rejected: PASS
+pending dispatch expired range rejected: PASS
+native notify::current-uri fences queued reply: PASS
+native URI fence resumes on acknowledged URI: PASS
+native sync-message duration fence: PASS
+metadata gate blocks same-element pre-preroll query: PASS
+all actual GstQuery calls executed off main: PASS
+all requests drained: PASS
+56/56 passed

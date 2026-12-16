@@ -8,6 +8,31 @@ on:
         required: false
         type: boolean
         default: false
+      media_enabled:
+        description: 'Require GPU-backed media build (ENABLE_VIDEO/GSTREAMER/GSTREAMER_GL=ON)'
+        required: true
+        type: boolean
+        default: true
+      depth_patch:
+        description: 'Apply Tegra20 depth-only FBO fallback (false is diagnostic)'
+        type: boolean
+        default: true
+      live_patch:
+        description: 'Compile optional GStreamer live seekable range support'
+        type: boolean
+        default: false
+      baseline_jit:
+        description: 'Compile ARMv7 Baseline JIT; runtime remains opt-in'
+        type: boolean
+        default: false
+      presentation_trace:
+        description: 'Compile opt-in media texture and Wayland presentation diagnostics'
+        type: boolean
+        default: false
+      media_followup_trace:
+        description: 'Compile W7 wait and W8 YUV observations (requires presentation_trace)'
+        type: boolean
+        default: false
       resume_run_id:
         description: 'Exact failed WPE producer run ID containing an unqualified build checkpoint'
         required: false
@@ -21,6 +46,8 @@ on:
       - .github/workflows/nurabrowser-wpe-musl-producer.yml
       - scripts/ci-fetch-nurabrowser-wpe-source.sh
       - scripts/ci-build-nurabrowser-wpe-musl.sh
+      - scripts/wpe-source-profile.sh
+      - patches/wpewebkit-2.54.2/**
       - scripts/ci-wpe-checkpoint.sh
       - components/nura-browser-engine/**
       - scripts/verify_nurabrowser_runtime.py
@@ -72,6 +99,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Reject non-media candidate dispatch
+        if: ${{ github.event_name == 'workflow_dispatch' && !inputs.media_enabled }}
+        shell: bash
+        run: |
+          echo 'GPU media producer requires media_enabled=true' >&2
+          exit 2
       - name: Ensure fast host-side checkpoint compressor is available
         shell: bash
         run: |
@@ -83,6 +116,13 @@ jobs:
           set -euo pipefail
           command -v readelf || { sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends binutils; }
           bash scripts/ci-probe-armv7-native-compat.sh target/wpe-producer-native-preflight
+      - name: Preserve native build preflight evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: wpe-native-preflight-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: target/wpe-producer-native-preflight/
+          if-no-files-found: ignore
       - name: Verify source pin and static runtime contract
         shell: bash
         run: |
@@ -156,6 +196,12 @@ jobs:
           timeout --signal=TERM --kill-after=120s 270m \
             docker run --rm --cidfile "$cidfile" --platform linux/arm/v7 \
               -e CI_SOURCE_SHA="$GITHUB_SHA" \
+              -e CI_WPE_MEDIA=1 \
+              -e CI_WPE_DEPTH_PATCH="${{ (github.event_name != 'workflow_dispatch' || inputs.depth_patch) && '1' || '0' }}" \
+              -e CI_WPE_LIVE_PATCH="${{ github.event_name == 'workflow_dispatch' && inputs.live_patch && '1' || '0' }}" \
+              -e CI_WPE_BASELINE_JIT="${{ github.event_name == 'workflow_dispatch' && inputs.baseline_jit && '1' || '0' }}" \
+              -e CI_WPE_PRESENTATION_TRACE="${{ github.event_name == 'workflow_dispatch' && inputs.presentation_trace && '1' || '0' }}" \
+              -e CI_WPE_MEDIA_FOLLOWUP_TRACE="${{ github.event_name == 'workflow_dispatch' && inputs.media_followup_trace && '1' || '0' }}" \
               -e CI_WPE_RESUME="${{ inputs.resume_run_id != '' && '1' || '0' }}" \
               -v "$PWD:/work:ro" \
               -v "$PWD/target/wpe-producer-candidate:/out" \
@@ -178,6 +224,7 @@ jobs:
             exit "$log_rc"
           fi
           test -s target/wpe-producer-candidate/nurabrowser-wpe-musl-candidate.tar
+          (cd target/wpe-producer-candidate && sha256sum --strict -c SHA256SUMS.txt)
           grep -Fx 'runtime_qualification=UNQUALIFIED' \
             target/wpe-producer-candidate/CANDIDATE-ONLY.txt
           test ! -e target/wpe-producer-candidate/stage/usr/libexec/nuraloumi/browser/runtime.json
@@ -230,5 +277,6 @@ jobs:
             target/wpe-producer-candidate/SHA256SUMS.txt
             target/wpe-producer-candidate/STAGED-SHA256SUMS.txt
             target/wpe-producer-candidate/ALPINE-PACKAGES.txt
+            target/wpe-producer-candidate/SOURCE-PROFILE.txt
           if-no-files-found: error
           retention-days: 7

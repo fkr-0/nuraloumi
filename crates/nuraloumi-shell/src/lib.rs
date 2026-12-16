@@ -163,6 +163,10 @@ pub struct LauncherPreferences {
 #[serde(default)]
 pub struct MenuDismissalConfig {
     pub outside_press: bool,
+    /// Legacy optional behavior: tapping blank space INSIDE the menu.
+    pub inside_blank_press: bool,
+    /// Opt in to the still hardware-unqualified Grate backdrop.
+    pub grate_backdrop: bool,
     pub after_one_shot_action: bool,
 }
 
@@ -170,6 +174,8 @@ impl Default for MenuDismissalConfig {
     fn default() -> Self {
         Self {
             outside_press: true,
+            inside_blank_press: false,
+            grate_backdrop: false,
             after_one_shot_action: true,
         }
     }
@@ -612,7 +618,8 @@ pub fn dismiss_backdrop_enabled_for_renderer(
     // Tegra20/Grate GLES2 path: it adds a full-screen alpha composition pass
     // to every transient menu and can amplify compositor stalls. One-shot
     // action dismissal is independent and remains enabled.
-    !(wlr_renderer == Some("gles2") && mesa_driver_override == Some("grate"))
+    policy.grate_backdrop
+        || !(wlr_renderer == Some("gles2") && mesa_driver_override == Some("grate"))
 }
 
 pub fn blank_press_requests_dismiss(
@@ -620,7 +627,7 @@ pub fn blank_press_requests_dismiss(
     input_enabled: bool,
     hit_region_present: bool,
 ) -> bool {
-    policy.outside_press && input_enabled && !hit_region_present
+    policy.inside_blank_press && input_enabled && !hit_region_present
 }
 
 pub fn successful_action_requests_dismiss(
@@ -3634,6 +3641,7 @@ impl ShellState {
                 }
             }
             PlatformEvent::TouchDown { id, region } => {
+                self.touch_pressed_regions.remove(&id);
                 if let Some(region) = region {
                     self.touch_pressed_regions.insert(id, region);
                 }
@@ -4126,9 +4134,18 @@ after_one_shot_action = true
             Some("grate")
         ));
 
+        let opted_in = MenuDismissalConfig {
+            grate_backdrop: true,
+            ..policy
+        };
+        assert!(dismiss_backdrop_enabled_for_renderer(
+            opted_in,
+            Some("gles2"),
+            Some("grate")
+        ));
         let disabled = MenuDismissalConfig {
             outside_press: false,
-            ..policy
+            ..opted_in
         };
         assert!(!dismiss_backdrop_enabled_for_renderer(
             disabled,
@@ -4140,7 +4157,14 @@ after_one_shot_action = true
     #[test]
     fn dismissal_policy_distinguishes_blank_presses_and_one_shot_actions() {
         let policy = MenuDismissalConfig::default();
-        assert!(blank_press_requests_dismiss(policy, true, false));
+        assert!(!blank_press_requests_dismiss(policy, true, false));
+        let legacy = MenuDismissalConfig {
+            inside_blank_press: true,
+            ..policy
+        };
+        assert!(blank_press_requests_dismiss(legacy, true, false));
+        assert!(!blank_press_requests_dismiss(legacy, false, false));
+        assert!(!blank_press_requests_dismiss(legacy, true, true));
         assert!(!blank_press_requests_dismiss(policy, true, true));
         assert!(!blank_press_requests_dismiss(policy, false, false));
 
@@ -4180,6 +4204,7 @@ after_one_shot_action = true
         let disabled = MenuDismissalConfig {
             outside_press: false,
             after_one_shot_action: false,
+            ..policy
         };
         assert!(!blank_press_requests_dismiss(disabled, true, false));
         assert!(!successful_action_requests_dismiss(
@@ -5265,6 +5290,54 @@ after_one_shot_action = true
         });
 
         assert_eq!(keyboard_report, touch_report);
+    }
+
+    #[test]
+    fn blank_touch_and_reused_touch_id_never_activate_or_close_menu() {
+        let mut shell = shell_with(build_launcher_menu());
+        let target = shell
+            .hit_regions()
+            .into_iter()
+            .find(|region| region.item_id == "overview.app.foot.desktop")
+            .unwrap();
+        assert!(shell
+            .handle_platform_event(PlatformEvent::TouchDown {
+                id: 7,
+                region: Some(target.clone()),
+            })
+            .is_none());
+        assert!(shell
+            .handle_platform_event(PlatformEvent::TouchDown {
+                id: 7,
+                region: None,
+            })
+            .is_none());
+        assert!(matches!(
+            shell.handle_platform_event(PlatformEvent::TouchUp {
+                id: 7,
+                region: Some(target),
+            }),
+            Some(ActionReport::Ignored { .. })
+        ));
+        assert!(!shell.closed);
+        assert!(matches!(
+            shell.handle_platform_event(PlatformEvent::TouchUp {
+                id: 8,
+                region: None,
+            }),
+            Some(ActionReport::Ignored { .. })
+        ));
+        assert!(!shell.closed);
+    }
+
+    #[test]
+    fn legacy_dismissal_config_loads_with_new_safe_defaults() {
+        let policy: MenuDismissalConfig =
+            toml::from_str("outside_press = true\nafter_one_shot_action = true\n").unwrap();
+        assert!(policy.outside_press);
+        assert!(!policy.inside_blank_press);
+        assert!(!policy.grate_backdrop);
+        assert!(!blank_press_requests_dismiss(policy, true, false));
     }
 
     #[test]

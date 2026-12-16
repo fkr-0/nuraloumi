@@ -29,6 +29,7 @@ test_defaults(void)
     const char *args[] = { NULL };
     g_assert_true(parse_case(args, &options, NULL));
     g_assert_cmpstr(options.url, ==, "about:blank");
+    g_assert_false(options.url_explicit);
     g_assert_cmpstr(options.platform, ==, "headless");
     g_assert_false(options.no_control);
     g_assert_cmpuint(options.exit_after_ms, ==, 0);
@@ -50,6 +51,7 @@ test_override_and_headless_ci(void)
     g_assert_true(parse_case(args, &options, NULL));
     g_assert_cmpstr(options.platform, ==, "headless");
     g_assert_cmpstr(options.url, ==, "https://example.org/a?q=b");
+    g_assert_true(options.url_explicit);
     g_assert_true(options.no_control);
     g_assert_cmpuint(options.exit_after_ms, ==, 25);
     /* The parser does not mutate WPE_PLATFORM: the engine applies it
@@ -67,6 +69,7 @@ test_environment_passthrough(void)
     const char *args[] = { "--url=about:blank", NULL };
     g_assert_true(parse_case(args, &options, NULL));
     g_assert_cmpstr(options.platform, ==, "wayland");
+    g_assert_true(options.url_explicit);
     nurabrowser_options_clear(&options);
     g_unsetenv("WPE_PLATFORM");
 }

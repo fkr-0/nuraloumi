@@ -26,10 +26,9 @@ for symbol in (
     '"web-process-terminated"',
     '"load-failed"',
     '"load-changed"',
-    "WEBKIT_LOAD_FINISHED",
     "WEBKIT_LOAD_STARTED",
-    "engine->load_failed = FALSE",
-    "engine->load_finished = FALSE",
+    "nurabrowser_nav_active_load_succeeded",
+    "nurabrowser_nav_attach_initial",
     "headless CI PASS",
     "headless CI deadline failed",
     "nurabrowser_nav_attach",
@@ -68,12 +67,12 @@ cc -std=c11 -Wall -Wextra -Werror -Wpedantic -O2 \
 # This is a syntax gate, never an asserted successful crossbuild without
 # real 2.54+ WPE headers. Worker D supplies Meson and an ARMHF link test.
 if pkg-config --atleast-version=2.54 wpe-webkit-2.0 &&
-   pkg-config --exists wpe-platform-2.0; then
+   pkg-config --exists wpe-platform-2.0 json-glib-1.0; then
     cc -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Wpedantic -fsyntax-only \
        -I"$engine" -I"$engine/../../include" \
-       $(pkg-config --cflags glib-2.0 gio-2.0 wpe-webkit-2.0 wpe-platform-2.0) \
+       $(pkg-config --cflags glib-2.0 gio-2.0 wpe-webkit-2.0 wpe-platform-2.0 json-glib-1.0) \
        "$engine/main.c" "$engine/engine.c" "$engine/options.c"
     echo "PASS: native WPE 2.54+ host-header syntax check (not an ARMHF link)"
 else
-    echo "GATE: WPE 2.54+ headers unavailable; real WPE compile/crosslink NOT verified"
+    echo "GATE: WPE 2.54+ or JSON-GLib headers unavailable; real WPE compile/crosslink NOT verified"
 fi

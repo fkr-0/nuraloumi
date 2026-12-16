@@ -33,6 +33,7 @@ nurabrowser_options_clear(NuraBrowserOptions *options)
         return;
     g_clear_pointer(&options->url, g_free);
     g_clear_pointer(&options->platform, g_free);
+    options->url_explicit = FALSE;
     options->no_control = FALSE;
     options->exit_after_ms = 0;
 }
@@ -74,6 +75,7 @@ nurabrowser_options_parse(int *argc, char ***argv,
         goto done;
     }
 
+    gboolean url_explicit = url != NULL;
     if (!url)
         url = g_strdup("about:blank");
     if (!valid_initial_url(url)) {
@@ -108,6 +110,7 @@ nurabrowser_options_parse(int *argc, char ***argv,
     nurabrowser_options_clear(options);
     options->url = g_steal_pointer(&url);
     options->platform = g_strdup(selected);
+    options->url_explicit = url_explicit;
     options->no_control = no_control;
     options->exit_after_ms = (guint)exit_after_ms;
     success = TRUE;
