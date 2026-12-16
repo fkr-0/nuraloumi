@@ -177,11 +177,16 @@ impl OwnedEngine {
         self.terminal.clone()
     }
 
-    fn signal_group(child: &Child, signal: libc::c_int) -> io::Result<()> {
+    fn signal_owned(child: &Child, signal: libc::c_int, group: bool) -> io::Result<()> {
         // The unreaped, exclusively held group leader pins the numeric ID.
         // Confirm that it is still our waitable child before every signal.
-        Self::exited(child)?;
-        if unsafe { libc::kill(-(child.id() as libc::pid_t), signal) } == 0 {
+        let exited = Self::exited(child)?.is_some();
+        if !group && exited {
+            return Ok(());
+        }
+        let pid = child.id() as libc::pid_t;
+        let target = if group { -pid } else { pid };
+        if unsafe { libc::kill(target, signal) } == 0 {
             return Ok(());
         }
         let error = io::Error::last_os_error();
@@ -192,28 +197,50 @@ impl OwnedEngine {
         }
     }
 
-    /// Graceful group termination followed by a bounded escalation. Reap the
-    /// leader only after the final group signal; never perform a PID sweep.
+    /// Let the engine close its views and drain its helpers before group
+    /// cleanup. Keep the leader unreaped until after the final group signal;
+    /// never perform a PID sweep.
     pub fn stop(&mut self) -> io::Result<()> {
         let Some(child) = self.child.as_mut() else {
             return Ok(());
         };
         // If another reaper consumed our child, ownership can no longer be
         // established. Do not send a signal in that case.
-        let already_exited = Self::exited(child)?.is_some();
-        Self::signal_group(child, libc::SIGTERM)?;
         let started = Instant::now();
-        // Keep the normal-close grace period from activation's old direct
-        // child guard; use a shorter grace when only helpers may remain.
-        let grace = (self.stop_timeout / 2).min(if already_exited {
-            Duration::from_millis(100)
-        } else {
-            Duration::from_secs(1)
-        });
-        while started.elapsed() < grace {
-            thread::sleep(Duration::from_millis(5).min(grace.saturating_sub(started.elapsed())));
+        if Self::exited(child)?.is_none() {
+            // The engine needs live WebProcess/media helpers while processing
+            // SIGTERM. Signalling the group here races its own graceful close.
+            Self::signal_owned(child, libc::SIGTERM, false)?;
+            let grace = (self.stop_timeout / 2).min(Duration::from_secs(1));
+            while started.elapsed() < grace {
+                if Self::exited(child)?.is_some() {
+                    break;
+                }
+                thread::sleep(
+                    Duration::from_millis(5).min(grace.saturating_sub(started.elapsed())),
+                );
+            }
         }
-        Self::signal_group(child, libc::SIGKILL)?;
+        if Self::exited(child)?.is_none() {
+            eprintln!("NuraBrowser owned engine grace expired; terminating group");
+        }
+        // Either the leader finished or its bounded close interval expired.
+        // Residual helpers still belong to its pinned process group.
+        Self::signal_owned(child, libc::SIGTERM, true)?;
+        // Reserve the last quarter of the deadline for reaping, including
+        // short fixture-configured timeouts.
+        let reap_reserve = self.stop_timeout / 4;
+        let group_grace = (started.elapsed() + Duration::from_millis(100).min(reap_reserve))
+            .min(self.stop_timeout.saturating_sub(reap_reserve));
+        while started.elapsed() < group_grace {
+            thread::sleep(
+                Duration::from_millis(5).min(group_grace.saturating_sub(started.elapsed())),
+            );
+        }
+        if Self::exited(child)?.is_none() {
+            eprintln!("NuraBrowser owned engine did not exit; escalating to SIGKILL");
+        }
+        Self::signal_owned(child, libc::SIGKILL, true)?;
         loop {
             if let Some(status) = child.try_wait()? {
                 if self.terminal.is_none() {

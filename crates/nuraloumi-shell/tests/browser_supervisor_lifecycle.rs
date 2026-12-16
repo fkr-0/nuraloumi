@@ -83,7 +83,7 @@ fn await_terminal(engine: &mut OwnedEngine) -> String {
 
 #[test]
 fn owned_normal_and_early_exit_report_actual_code() {
-    for code in [0, 7] {
+    for code in [0, 7, 137] {
         let mut engine = owned(&format!("exit {code}"));
         let terminal = await_terminal(&mut engine);
         assert!(
@@ -128,6 +128,97 @@ fn cancellation_repeated_teardown_and_unrelated_child() {
     assert!(engine.poll_terminal().unwrap().contains("signal"));
     assert_eq!(unrelated.poll_terminal(), None);
     unrelated.stop().unwrap();
+}
+
+#[test]
+fn unresponsive_engine_escalates_and_next_engine_can_start() {
+    use std::{
+        io::Read,
+        os::fd::OwnedFd,
+        os::unix::net::UnixStream,
+        process::{Command, Stdio},
+    };
+    let (mut ready, output) = UnixStream::pair().unwrap();
+    ready
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", "trap '' TERM; printf R; exec sleep 30"])
+        .stdout(Stdio::from(OwnedFd::from(output)));
+    let mut engine = OwnedEngine::spawn(&mut command).unwrap();
+    drop(command);
+    let mut byte = [0];
+    ready.read_exact(&mut byte).unwrap();
+    assert_eq!(&byte, b"R");
+    engine.stop().unwrap();
+    assert!(engine.poll_terminal().unwrap().contains("signal 9"));
+    assert_eq!(ready.read(&mut byte).unwrap(), 0);
+
+    let mut next = owned("exit 0");
+    assert!(await_terminal(&mut next).contains("exit code 0"));
+}
+
+#[test]
+fn normal_stop_allows_engine_to_drain_live_helper() {
+    use std::{
+        io::Read,
+        os::fd::OwnedFd,
+        os::unix::net::UnixStream,
+        process::{Command, Stdio},
+    };
+    let dir = fixture_dir();
+    let (mut ready, output) = UnixStream::pair().unwrap();
+    ready
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut command = Command::new("/bin/sh");
+    command
+        .args([
+            "-c",
+            r#"
+dir=$1
+(
+    trap 'exit 9' TERM
+    : > "$dir/ready"
+    while [ ! -f "$dir/drain" ]; do sleep 0.01; done
+    : > "$dir/drained"
+) &
+helper=$!
+trap '
+    # Simulate the engine issuing a media-drain request during shutdown.
+    sleep 0.1
+    : > "$dir/drain"
+    i=0
+    while [ ! -f "$dir/drained" ] && [ "$i" -lt 30 ]; do
+        sleep 0.01
+        i=$((i+1))
+    done
+    if [ -f "$dir/drained" ]; then
+        wait "$helper"
+        exit $?
+    fi
+    exit 42
+' TERM
+while [ ! -f "$dir/ready" ]; do sleep 0.01; done
+printf R
+wait "$helper"
+"#,
+            "fixture",
+        ])
+        .arg(&dir)
+        .stdout(Stdio::from(OwnedFd::from(output)));
+    let mut engine = OwnedEngine::spawn(&mut command).unwrap();
+    drop(command);
+    let mut byte = [0];
+    ready.read_exact(&mut byte).unwrap();
+    assert_eq!(&byte, b"R");
+    engine.stop().unwrap();
+    let terminal = engine.poll_terminal().unwrap();
+    let drained = dir.join("drained").is_file();
+    fs::remove_dir_all(dir).unwrap();
+    assert!(drained, "helper terminated before drain: {terminal}");
+    assert!(terminal.contains("exit code 0"), "{terminal}");
 }
 
 #[test]
