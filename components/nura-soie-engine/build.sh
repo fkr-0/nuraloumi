@@ -30,13 +30,28 @@ wayland-scanner client-header "$proto" "$OUT/xdg-shell-client.h"
 wayland-scanner private-code "$proto" "$OUT/xdg-shell-protocol.c"
 # Upstream shell is not in the installed public libsoie ABI. Use its exact
 # source objects from the same pin and ABI, no independent copy of the engine.
-make -C "$SOIE_SRC" -j2 CC="$CC" HARFBUZZ=0 INTL_LIBS="${INTL_LIBS:-}" lib/libsoie.a shell/shell.o shell/net.o shell/fetch.o shell/debug.o shell/settings.o shell/auth.o shell/cache.o
+lib="$SOIE_SRC/lib/libsoie.a"
+target=lib/libsoie.a
+output=nurasoie-core
+qualification=
+if [ -n "${SOIE_JS1_LIB_DIR:-}" ]; then
+    # The producer's verified shared library and extension must use a single
+    # extension registry. Never link the extension into a separate static copy.
+    lib="$SOIE_JS1_LIB_DIR/libsoie.so.0"
+    test -r "$lib"
+    test -r "$SOIE_JS1_LIB_DIR/soie/ext/script.so"
+    target=
+    qualification=-DNURASOIE_JS1_QUALIFICATION=1
+    output=nurasoie-core-js1-test
+fi
+make -C "$SOIE_SRC" -j2 CC="$CC" HARFBUZZ=0 INTL_LIBS="${INTL_LIBS:-}" $target shell/shell.o shell/net.o shell/fetch.o shell/debug.o shell/settings.o shell/auth.o shell/cache.o
 "$CC" -std=c11 -O2 -Wall -Wextra -Werror ${CFLAGS:-} \
+    $qualification \
     -I"$OUT" -I"$SOIE_SURFACE" -I"$SOIE_SRC/lib" -I"$SOIE_SRC/shell" \
     $pkg_cflags \
     "$here/engine.c" "$SOIE_SURFACE/surface.c" "$OUT/xdg-shell-protocol.c" \
     "$SOIE_SRC"/shell/shell.o "$SOIE_SRC"/shell/net.o "$SOIE_SRC"/shell/fetch.o \
     "$SOIE_SRC"/shell/debug.o "$SOIE_SRC"/shell/settings.o "$SOIE_SRC"/shell/auth.o "$SOIE_SRC"/shell/cache.o \
-    "$SOIE_SRC/lib/libsoie.a" \
+    "$lib" \
     $pkg_libs $brotli_libs \
-    -ljpeg -lm -ldl -lpthread ${INTL_LIBS:-} ${LDFLAGS:-} -o "$OUT/nurasoie-core"
+    -ljpeg -lm -ldl -lpthread ${INTL_LIBS:-} ${LDFLAGS:-} -o "$OUT/$output"

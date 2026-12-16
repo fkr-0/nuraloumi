@@ -30,6 +30,7 @@ struct engine {
     unsigned count, active;
     struct ns_surface *surface;
     int initial_ready;
+    int javascript;
     char *surface_title;
 };
 static volatile sig_atomic_t stopping;
@@ -66,13 +67,13 @@ static void deny_download(void *data, unsigned id, const char *url,
     (void)data; (void)id; (void)url; (void)type; (void)total;
     if (size) dest[0] = 0;
 }
-static struct tab *tab_new(void)
+static struct tab *tab_new(int scripts)
 {
     struct tab *t = g_new0(struct tab, 1);
     const struct shell_ui ui = {
         .title = title_changed, .address = address_changed, .download = deny_download
     };
-    t->page = shell_new(&ui, t, 0); /* no script execution in this profile */
+    t->page = shell_new(&ui, t, scripts);
     shell_private(t->page);
     shell_load(t->page, "about:blank");
     return t;
@@ -101,7 +102,7 @@ static void close_tab(struct engine *e, unsigned n)
     tab_free(e->tabs[n]);
     for (unsigned i = n + 1; i < e->count; ++i) e->tabs[i - 1] = e->tabs[i];
     --e->count;
-    if (!e->count) { e->tabs[0] = tab_new(); e->count = 1; }
+    if (!e->count) { e->tabs[0] = tab_new(e->javascript); e->count = 1; }
     /* The old active index may now name another page: avoid deactivating it
      * through activate() by explicitly reconciling all visibility. */
     e->active = previous > n ? previous - 1 : previous;
@@ -181,14 +182,14 @@ static const char *dispatch(struct engine *e, const char *cmd, const char *arg, 
             str(b,"backend","soie");num(b,"protocol",1);
             str(b,"engine_version",soie_version());
             flag(b,"navigation",1);flag(b,"history",1);flag(b,"tabs",1);
-            flag(b,"javascript",0);flag(b,"downloads",0);flag(b,"stop",0);
+            flag(b,"javascript",e->javascript);flag(b,"downloads",0);flag(b,"stop",0);
             flag(b,"bookmarks",0);flag(b,"recent",0);flag(b,"structured_load_errors",0);
             flag(b,"wayland",e->surface!=NULL);
             flag(b,"process_sandbox",0);
         } else if (!strcmp(cmd,"tab-new")) {
             if (e->count==MAX_TABS) return "tab_limit";
             unsigned n=e->count++;
-            e->tabs[n]=tab_new();activate(e,n);
+            e->tabs[n]=tab_new(e->javascript);activate(e,n);
         } else if (!strcmp(cmd,"back") || !strcmp(cmd,"forward")) {
             int delta=!strcmp(cmd,"back") ? -1 : 1;
             if (!shell_can_go(t->page,delta)) return "history_unavailable";
@@ -323,8 +324,18 @@ static void client_step(struct client *c,struct engine *e)
 }
 int main(int argc,char **argv)
 {
+    int javascript=0;
+#ifdef NURASOIE_JS1_QUALIFICATION
+    /* This binary is deliberately not the ordinary launchable backend.
+     * Run only with controlled fixtures in a separately isolated container.
+     * A private profile alone is not a security sandbox. */
+    if(argc!=2 || strcmp(argv[1],"--headless-js1-test")) return 2;
+    int headless=1;
+    javascript=1;
+#else
     int headless=argc==2 && !strcmp(argv[1],"--headless-test");
     if(argc!=1 && !headless) return 2;
+#endif
     const char *runtime=getenv("XDG_RUNTIME_DIR");
     if(!private_dir(runtime)) {fputs("Unsafe Soie runtime directory\n",stderr);return 2;}
     struct listener l={.fd=-1};
@@ -340,9 +351,13 @@ int main(int argc,char **argv)
     sigemptyset(&action.sa_mask);sigaction(SIGTERM,&action,NULL);sigaction(SIGINT,&action,NULL);
     int fetch=shell_init();
     if(fetch<0) {listener_close(&l);return 2;}
-    struct engine e={0};
+    if(javascript && !soie_ext_get(SOIE_EXT_SCRIPT,0)) {
+        fputs("Soie script extension unavailable\n",stderr);
+        listener_close(&l);return 2;
+    }
+    struct engine e={.javascript=javascript};
     if(!headless && !(e.surface=ns_surface_open(640,480))) {listener_close(&l);return 2;}
-    e.tabs[0]=tab_new();e.count=1;activate(&e,0);
+    e.tabs[0]=tab_new(e.javascript);e.count=1;activate(&e,0);
     struct client c={.fd=-1};
     int result=0;
     while(!stopping) {
