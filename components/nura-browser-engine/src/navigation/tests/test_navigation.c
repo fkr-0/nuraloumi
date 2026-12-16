@@ -498,6 +498,36 @@ test_pending_initial_survives_tab_switch_and_close(void)
     remove_dir(dir);
 }
 
+/* Ordinary tab close and browser shutdown cancel unfinished navigation,
+ * and a new session can load a page using the same private state directory. */
+static void
+test_close_and_relaunch(void)
+{
+    char *dir = new_dir();
+    NuraBrowserContext ctx = { fake_webkit_view_new(), NULL, dir };
+    nurabrowser_nav_attach_initial(&ctx, "https://example.com/first");
+    fake_webkit_finish_load(ctx.view);
+    g_assert_true(nurabrowser_nav_initial_load_succeeded(&ctx));
+    g_free(dispatch(&ctx, "tab-new", NULL));
+    g_autoptr(GObject) closing = g_object_ref(G_OBJECT(ctx.view));
+    g_assert_true(webkit_web_view_is_loading(ctx.view));
+    g_free(dispatch(&ctx, "tab-close", "1"));
+    g_assert_false(webkit_web_view_is_loading((WebKitWebView *)closing));
+    g_free(dispatch(&ctx, "open", "https://example.com/next"));
+    g_assert_true(webkit_web_view_is_loading(ctx.view));
+    nurabrowser_nav_shutdown(&ctx);
+    g_assert_false(webkit_web_view_is_loading(ctx.view));
+    g_clear_object(&ctx.view);
+    ctx.view = fake_webkit_view_new();
+    nurabrowser_nav_attach_initial(&ctx, NULL);
+    g_assert_cmpstr(webkit_web_view_get_uri(ctx.view), ==, "https://example.com/next");
+    fake_webkit_finish_load(ctx.view);
+    g_assert_true(nurabrowser_nav_initial_load_succeeded(&ctx));
+    nurabrowser_nav_shutdown(&ctx);
+    g_clear_object(&ctx.view);
+    remove_dir(dir);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -512,5 +542,6 @@ main(int argc, char **argv)
     g_test_add_func("/nav/dispatch/foreign-thread", test_foreign_thread);
     g_test_add_func("/nav/startup/precedence-per-view", test_initial_precedence_and_per_view_status);
     g_test_add_func("/nav/startup/pending-initial-close", test_pending_initial_survives_tab_switch_and_close);
+    g_test_add_func("/nav/lifecycle/close-relaunch", test_close_and_relaunch);
     return g_test_run();
 }
