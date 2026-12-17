@@ -75,9 +75,12 @@ single-line label and exactly one of `command` or `desktop`.
 ### Optional on-screen keyboard (OSK)
 
 `[panel.osk]` is disabled and its panel icon hidden by default. The optional
-`wvkbd-mobintl` executable must be installed separately for the target's
-ARMv7-musl ABI. The panel starts only that executable, with the typed `-H`
-pixel-height argument; no configured shell command is evaluated.
+`wvkbd-mobintl` executable must be installed separately for the running
+platform's ABI (including ARMv7-musl or ARMHF where applicable). The native
+runner starts only that fixed executable with the same validated pixel height
+in both orientations: `wvkbd-mobintl -H height_px -L height_px`. Here
+`height_px` is a placeholder for the configured integer; for 240 px the two
+arguments are both 240. No configured shell command is evaluated.
 
 ```toml
 [panel.osk]
@@ -90,7 +93,8 @@ height_px = 240 # valid: 120..480
 The keyboard itself docks at the bottom of the compositor output according
 to this wvkbd variant. Left/right *keyboard docking* and arbitrary top
 positioning are not exposed: the checked upstream interface only guarantees
-height (`-H`) and landscape height (`-L`), not those placements. The icon
+height (`-H`) and landscape height (`-L`), not those placements. Both flags
+are passed because landscape outputs select `-L`. The icon
 does not imply the optional executable, virtual-keyboard-v1 protocol, or
 physical typing has been qualified. Physical SL101 acceptance requires
 packaging, compositor-protocol verification and attended touch/typing tests.
@@ -107,8 +111,10 @@ Calendar paths are stored verbatim; `~` is not expanded by the loader.
 
 `ShellConfig::validate` and `load_config` perform semantic validation
 and file-qualified error reporting. The standalone
-`nuraloumi-config validate` / `dump-defaults` binary is not yet available
-because adding `src/bin/config.rs` is outside this lane's exclusive write scope.
+`nuraloumi-config validate --config PATH [--json]` command
+is read-only; `nuraloumi-config migrate --config PATH` previews a migration
+by default. Only explicit `--write` may replace a file requiring migration and create a backup.
+There is no standalone `dump-defaults` subcommand or implicit runtime reload.
 
 ## Legacy-compatible TOML example
 
