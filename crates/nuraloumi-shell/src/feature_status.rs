@@ -89,16 +89,7 @@ pub fn snapshot_system() -> Vec<FeatureStatus> {
             } else {
                 Evidence::No
             };
-            let running = match &process_names {
-                Some(names) => {
-                    if names.iter().any(|name| name == descriptor.executable) {
-                        Evidence::Yes
-                    } else {
-                        Evidence::No
-                    }
-                }
-                None => Evidence::Unknown,
-            };
+            let running = process_names.running(descriptor.executable);
             FeatureStatus {
                 id: descriptor.id.into(),
                 label: descriptor.label.into(),
@@ -116,16 +107,45 @@ fn executable_search_paths(executable: &str) -> [PathBuf; 4] {
         .map(|directory| PathBuf::from(directory).join(executable))
 }
 
-fn read_process_names(proc_root: &Path) -> Option<Vec<String>> {
-    let entries = fs::read_dir(proc_root).ok()?;
-    let mut names = Vec::new();
-    // Bounded scan on the memory-constrained SL101. Truncation means we cannot
-    // establish process absence, so callers should keep running=unknown.
-    for (index, entry) in entries.enumerate() {
-        if index >= 4096 {
-            return None;
+#[derive(Default)]
+struct ProcessInventory {
+    names: Vec<String>,
+    complete: bool,
+}
+
+impl ProcessInventory {
+    fn running(&self, executable: &str) -> Evidence {
+        if self.names.iter().any(|name| name == executable) {
+            Evidence::Yes
+        } else if self.complete {
+            Evidence::No
+        } else {
+            Evidence::Unknown
         }
-        let entry = entry.ok()?;
+    }
+}
+
+fn read_process_names(proc_root: &Path) -> ProcessInventory {
+    read_process_names_bounded(proc_root, 4096)
+}
+
+fn read_process_names_bounded(proc_root: &Path, max_entries: usize) -> ProcessInventory {
+    let mut inventory = ProcessInventory::default();
+    let Ok(entries) = fs::read_dir(proc_root) else {
+        return inventory;
+    };
+    inventory.complete = true;
+    // Keep positive observations even if another entry is unreadable or the
+    // scan reaches its bound. Only a complete scan can establish absence.
+    for (index, entry) in entries.enumerate() {
+        if index >= max_entries {
+            inventory.complete = false;
+            break;
+        }
+        let Ok(entry) = entry else {
+            inventory.complete = false;
+            continue;
+        };
         if !entry
             .file_name()
             .to_string_lossy()
@@ -134,22 +154,86 @@ fn read_process_names(proc_root: &Path) -> Option<Vec<String>> {
         {
             continue;
         }
-        if let Ok(command) = fs::read(entry.path().join("cmdline")) {
-            if let Some(argv0) = command.split(|byte| *byte == 0).next() {
-                if let Some(name) =
-                    Path::new(std::str::from_utf8(argv0).unwrap_or_default()).file_name()
-                {
-                    names.push(name.to_string_lossy().into_owned());
+        match fs::read(entry.path().join("cmdline")) {
+            Ok(command) => {
+                // An empty cmdline is normal for kernel threads and zombies.
+                if let Some(argv0) = command.split(|byte| *byte == 0).next() {
+                    use std::os::unix::ffi::OsStrExt;
+                    if let Some(name) = Path::new(std::ffi::OsStr::from_bytes(argv0)).file_name() {
+                        inventory.names.push(name.to_string_lossy().into_owned());
+                    }
                 }
             }
+            Err(_) => inventory.complete = false,
         }
     }
-    Some(names)
+    inventory
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct ProcFixture(PathBuf);
+
+    impl ProcFixture {
+        fn new() -> Self {
+            static NEXT_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let root = std::env::temp_dir().join(format!(
+                "nuraloumi-feature-proc-{}-{}",
+                std::process::id(),
+                NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
+            fs::create_dir(&root).unwrap();
+            Self(root)
+        }
+
+        fn cmdline(&self, pid: &str, bytes: &[u8]) {
+            let dir = self.0.join(pid);
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join("cmdline"), bytes).unwrap();
+        }
+    }
+
+    impl Drop for ProcFixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn unreadable_process_does_not_prove_absence() {
+        let fixture = ProcFixture::new();
+        fs::create_dir_all(fixture.0.join("101/cmdline")).unwrap();
+        fixture.cmdline("102", b"/usr/sbin/wvkbd-mobintl\0-H\x00240\0");
+        let inventory = read_process_names(&fixture.0);
+        assert_eq!(inventory.running("mako"), Evidence::Unknown);
+        assert_eq!(inventory.running("wvkbd-mobintl"), Evidence::Yes);
+    }
+
+    #[test]
+    fn complete_process_scan_proves_absence() {
+        let fixture = ProcFixture::new();
+        fixture.cmdline("101", b"/usr/bin/mako\0--flag\0");
+        fixture.cmdline("102", b"");
+        fs::create_dir(fixture.0.join("self")).unwrap();
+        let inventory = read_process_names(&fixture.0);
+        assert_eq!(inventory.running("mako"), Evidence::Yes);
+        assert_eq!(inventory.running("wvkbd-mobintl"), Evidence::No);
+    }
+
+    #[test]
+    fn missing_proc_and_scan_limit_are_unknown() {
+        let fixture = ProcFixture::new();
+        assert_eq!(
+            read_process_names(&fixture.0.join("missing")).running("mako"),
+            Evidence::Unknown
+        );
+        fixture.cmdline("101", b"mako\0");
+        let inventory = read_process_names_bounded(&fixture.0, 0);
+        assert_eq!(inventory.running("mako"), Evidence::Unknown);
+        assert_eq!(inventory.running("wvkbd-mobintl"), Evidence::Unknown);
+    }
 
     #[test]
     fn alpine_sbin_package_is_in_feature_inventory() {
