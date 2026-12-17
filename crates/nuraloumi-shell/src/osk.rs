@@ -3,6 +3,8 @@
 
 use crate::config::OskConfig;
 use std::io;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 
 pub trait OskChild {
@@ -21,26 +23,55 @@ pub struct NativeOskRunner;
 
 pub struct NativeOskChild(Child);
 
-impl OskRunner for NativeOskRunner {
-    type Process = NativeOskChild;
+const OSK_EXECUTABLE: &str = "wvkbd-mobintl";
+const STANDARD_DIRS: [&str; 4] = ["/usr/bin", "/usr/local/bin", "/usr/sbin", "/usr/local/sbin"];
 
-    fn available(&self) -> bool {
-        use std::os::unix::fs::PermissionsExt;
-        std::env::var_os("PATH").is_some_and(|path| {
-            std::env::split_paths(&path).any(|dir| {
-                let candidate = dir.join("wvkbd-mobintl");
+struct OskSearch {
+    path_dirs: Vec<PathBuf>,
+    fallback_dirs: Vec<PathBuf>,
+}
+
+impl OskSearch {
+    fn native() -> Self {
+        Self {
+            path_dirs: std::env::var_os("PATH")
+                .map(|path| std::env::split_paths(&path).collect())
+                .unwrap_or_default(),
+            fallback_dirs: STANDARD_DIRS.into_iter().map(PathBuf::from).collect(),
+        }
+    }
+
+    fn resolve(&self) -> Option<PathBuf> {
+        // Preserve PATH precedence, then cover standard installation directories
+        // even in compositor sessions with a sparse or absent PATH.
+        // Return an absolute path so Command cannot perform a second PATH search.
+        self.path_dirs
+            .iter()
+            .chain(&self.fallback_dirs)
+            .find_map(|dir| {
+                let candidate = std::path::absolute(dir.join(OSK_EXECUTABLE)).ok()?;
                 candidate
                     .metadata()
                     .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+                    .then_some(candidate)
             })
-        })
     }
 
-    fn start(&mut self, height_px: u16) -> io::Result<Self::Process> {
+    fn available(&self) -> bool {
+        self.resolve().is_some()
+    }
+
+    fn start(&self, height_px: u16) -> io::Result<NativeOskChild> {
+        let executable = self.resolve().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "wvkbd-mobintl not found or not executable",
+            )
+        })?;
         // wvkbd selects -L on landscape outputs (SL101 is 1280x800).
         // Both orientations must respect the configured height.
         // Deliberately fixed executable and bounded argv: config is never a command.
-        let child = Command::new("wvkbd-mobintl")
+        let child = Command::new(executable)
             .arg("-H")
             .arg(height_px.to_string())
             .arg("-L")
@@ -50,6 +81,18 @@ impl OskRunner for NativeOskRunner {
             .stderr(Stdio::null())
             .spawn()?;
         Ok(NativeOskChild(child))
+    }
+}
+
+impl OskRunner for NativeOskRunner {
+    type Process = NativeOskChild;
+
+    fn available(&self) -> bool {
+        OskSearch::native().available()
+    }
+
+    fn start(&mut self, height_px: u16) -> io::Result<Self::Process> {
+        OskSearch::native().start(height_px)
     }
 }
 
@@ -193,6 +236,113 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
     use std::rc::Rc;
+
+    struct SearchFixture(PathBuf);
+
+    impl SearchFixture {
+        fn new() -> Self {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+            let root = std::env::temp_dir().join(format!(
+                "nuraloumi-osk-{}-{}",
+                std::process::id(),
+                NEXT_ID.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir(&root).unwrap();
+            Self(root)
+        }
+
+        fn dir(&self, name: &str) -> PathBuf {
+            let dir = self.0.join(name);
+            std::fs::create_dir(&dir).unwrap();
+            dir
+        }
+
+        fn executable(dir: &std::path::Path, mode: u32, exit_code: u8) -> PathBuf {
+            let file = dir.join(OSK_EXECUTABLE);
+            // An inert process verifies the exact argv without Wayland or a real OSK.
+            std::fs::write(
+                &file,
+                format!("#!/bin/sh\n[ \"$#\" = 4 ] && [ \"$1\" = -H ] && [ \"$2\" = 240 ] && [ \"$3\" = -L ] && [ \"$4\" = 240 ] || exit 99\nexit {exit_code}\n"),
+            ).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+            file
+        }
+    }
+
+    impl Drop for SearchFixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn sparse_path_uses_fallback_for_availability_and_spawn() {
+        let fixture = SearchFixture::new();
+        let bin = fixture.dir("bin");
+        let sbin = fixture.dir("sbin");
+        let expected = SearchFixture::executable(&sbin, 0o700, 0);
+        let search = OskSearch {
+            path_dirs: vec![bin],
+            fallback_dirs: vec![sbin],
+        };
+        assert_eq!(search.resolve(), Some(expected));
+        assert!(search.available());
+        let mut child = search.start(240).unwrap();
+        assert_eq!(child.0.wait().unwrap().code(), Some(0));
+    }
+
+    #[test]
+    fn path_precedes_fallback_and_spawn_uses_selected_executable() {
+        let fixture = SearchFixture::new();
+        let bin = fixture.dir("bin");
+        let sbin = fixture.dir("sbin");
+        let expected = SearchFixture::executable(&bin, 0o700, 23);
+        SearchFixture::executable(&sbin, 0o700, 42);
+        let search = OskSearch {
+            path_dirs: vec![bin],
+            fallback_dirs: vec![sbin],
+        };
+        assert_eq!(search.resolve(), Some(expected));
+        assert!(search.available());
+        let mut child = search.start(240).unwrap();
+        assert_eq!(child.0.wait().unwrap().code(), Some(23));
+    }
+
+    #[test]
+    fn non_executable_and_directory_candidates_are_not_available() {
+        let fixture = SearchFixture::new();
+        let bin = fixture.dir("bin");
+        let sbin = fixture.dir("sbin");
+        SearchFixture::executable(&bin, 0o600, 0);
+        std::fs::create_dir(sbin.join(OSK_EXECUTABLE)).unwrap();
+        let search = OskSearch {
+            path_dirs: vec![bin],
+            fallback_dirs: vec![sbin],
+        };
+        assert_eq!(search.resolve(), None);
+        assert!(!search.available());
+        assert!(matches!(search.start(240), Err(error) if error.kind() == io::ErrorKind::NotFound));
+    }
+
+    #[test]
+    fn unset_path_and_non_executable_path_entry_allow_valid_fallback() {
+        let fixture = SearchFixture::new();
+        let bin = fixture.dir("bin");
+        let sbin = fixture.dir("sbin");
+        SearchFixture::executable(&bin, 0o600, 99);
+        let expected = SearchFixture::executable(&sbin, 0o700, 0);
+        for path_dirs in [vec![], vec![bin]] {
+            let search = OskSearch {
+                path_dirs,
+                fallback_dirs: vec![sbin.clone()],
+            };
+            assert_eq!(search.resolve(), Some(expected.clone()));
+            assert!(search.available());
+            let mut child = search.start(240).unwrap();
+            assert_eq!(child.0.wait().unwrap().code(), Some(0));
+        }
+    }
 
     #[derive(Default)]
     struct Trace {
