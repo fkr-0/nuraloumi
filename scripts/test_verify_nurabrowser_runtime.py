@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).with_name("verify_nurabrowser_runtime.py")
 spec = importlib.util.spec_from_file_location("browser_runtime_gate", SCRIPT)
@@ -49,6 +50,28 @@ class DecodedISAGate(unittest.TestCase):
             with self.subTest(line=line):
                 with self.assertRaisesRegex(ValueError, "forbidden|NEON"):
                     gate.verify_decoded_isa(line)
+
+    def test_address_and_symbol_are_not_operands(self):
+        for address in ('d18', 'd20', 'd24', 'd28', 'd30'):
+            gate.verify_decoded_isa(f"  {address}: e12fff1e    \tbx\tlr\n")
+        gate.verify_decoded_isa("  8c0: eaffffff    \tb\t0xd18 <d16> @ d31\n")
+
+    def test_data_and_unknown_are_distinct(self):
+        rows = ("Disassembly of section .text:\n"
+                "  100: edd00b00    \tvldr\td16, [r0]\n"
+                "  104: ff ff ff ff \t.word\t0xffffffff\n"
+                "  108: ffffffff    \t<unknown>\n"
+                "  10c: edd00b00    \tvldr\td16, [r0]\n")
+        report = gate.audit_decoded_isa(rows.splitlines(), {'.text': [(0x100, 'a'), (0x104, 'd'), (0x108, 'a')]})
+        self.assertEqual(report['counts']['incompatible'], 2)
+        self.assertEqual(report['counts']['data'], 1)
+        self.assertEqual(report['counts']['unknown'], 1)
+        self.assertEqual(gate.audit_decoded_isa(rows.splitlines(), {})['counts']['unmapped'], 4)
+
+    def test_mapped_data_never_claims_upper_register_use(self):
+        report = gate.audit_decoded_isa(["Disassembly of section .text:", "  100: edd00b00    \tvldr\td16, [r0]"], {'.text': [(0x100, 'd')]})
+        self.assertEqual(report['counts']['incompatible'], 0)
+        self.assertEqual(report['counts']['unknown'], 1)
 
 
 class DynamicABIGate(unittest.TestCase):
@@ -209,6 +232,33 @@ class BrowserRuntimeContract(unittest.TestCase):
                         inspector=lambda path, abi: {"libabsent.so"}, allow_fixture=True)
         gate.verify(self.root, SHA, TARGET, REV,
                     inspector=lambda path, abi: {"libWPEWebKit.so"}, allow_fixture=True)
+
+    def test_production_inspector_preserves_dependency_closure(self):
+        # A decoded audit is not an admission receipt. The production adapter
+        # must still supply exact DT_NEEDED names to the current verifier.
+        report = {"issues": [], "gaps": [], "needed": ["libWPEWebKit.so"]}
+        with patch.object(gate, "audit_elf", return_value=report):
+            self.assertEqual(gate.inspect_elf(self.root / "nurabrowser-core", "musl"),
+                             {"libWPEWebKit.so"})
+            gate.verify(self.root, SHA, TARGET, REV, allow_fixture=True)
+        report["needed"] = ["libabsent.so"]
+        with patch.object(gate, "audit_elf", return_value=report):
+            with self.assertRaisesRegex(ValueError, "missing private DT_NEEDED closure.*libabsent"):
+                gate.verify(self.root, SHA, TARGET, REV, allow_fixture=True)
+
+    def test_production_inspector_rejects_unknown_and_incompatible(self):
+        report = {"issues": [], "gaps": ["unknown/unmapped instruction coverage"],
+                  "needed": ["libWPEWebKit.so"]}
+        with patch.object(gate, "audit_elf", return_value=report):
+            # Other producer consumers already catch ValueError, while the
+            # verifier CLI retains its distinct UNKNOWN exit code.
+            with self.assertRaises(gate.CoverageUnknown):
+                gate.verify(self.root, SHA, TARGET, REV, allow_fixture=True)
+            self.assertTrue(issubclass(gate.CoverageUnknown, ValueError))
+        report["issues"] = ["incompatible decoded instructions"]
+        with patch.object(gate, "audit_elf", return_value=report):
+            with self.assertRaisesRegex(ValueError, "incompatible decoded instructions"):
+                gate.verify(self.root, SHA, TARGET, REV, allow_fixture=True)
 
     def test_digest_tamper_rejects(self):
         (self.root / "lib/libWPEWebKit.so").write_bytes(b"tampered")
