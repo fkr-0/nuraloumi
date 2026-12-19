@@ -230,10 +230,15 @@ pub fn layout_menu_scaled<M: MenuSource, T: TextMeasurer>(
     } else {
         1.0
     };
-    let metrics = LayoutMetrics::default().for_text_scale(scale);
-    let fullscreen_launcher = menu.id() == "launcher" && viewport.width >= 850.0;
-    let wide_browser = menu.id() == "browser" && viewport.width >= 650.0;
-    let width = if fullscreen_launcher || wide_browser {
+    let portrait = viewport.portrait_output;
+    let scale = if portrait { scale.max(1.15) } else { scale };
+    let mut metrics = LayoutMetrics::default().for_text_scale(scale);
+    if portrait {
+        metrics.primary_row_height = 52.0;
+    }
+    let fullscreen_launcher = !portrait && menu.id() == "launcher" && viewport.width >= 850.0;
+    let wide_browser = !portrait && menu.id() == "browser" && viewport.width >= 650.0;
+    let width = if portrait || fullscreen_launcher || wide_browser {
         (viewport.width - metrics.outer_margin * 2.0).max(1.0)
     } else {
         panel_width(viewport, metrics)
@@ -251,7 +256,17 @@ pub fn layout_menu_scaled<M: MenuSource, T: TextMeasurer>(
     } else {
         0
     };
-    let tab_height = if tab_count > 0 { 52.0 } else { 0.0 };
+    // Keep portrait tabs at least 48px wide, wrapping into rows if needed.
+    let tabs_per_row = if portrait {
+        tab_count
+            .min(((width - 16.0) / 48.0).floor().max(1.0) as usize)
+            .max(1)
+    } else {
+        tab_count.max(1)
+    };
+    let tab_target_height = if portrait { 52.0 } else { 48.0 };
+    let tab_stride = tab_target_height + 4.0;
+    let tab_height = tab_count.div_ceil(tabs_per_row) as f64 * tab_stride;
     let max_panel_height =
         (viewport.height - metrics.outer_margin * 2.0).max(metrics.header_height + tab_height);
 
@@ -401,19 +416,24 @@ pub fn layout_menu_scaled<M: MenuSource, T: TextMeasurer>(
     // dispatch redundant navigation actions.
     let mut hits = Vec::with_capacity(menu.len());
     if tab_count > 0 {
-        let tab_width = ((panel.width - 16.0) / tab_count as f64).max(1.0);
+        let tab_width = ((panel.width - 16.0) / tabs_per_row as f64).max(1.0);
         for index in 0..tab_count {
             let item = menu.item(index);
             let active = !item.enabled;
             let focused = interaction.selected_id.as_deref() == Some(item.id);
             let rect = Rect::new(
-                panel.x + 8.0 + index as f64 * tab_width,
-                panel.y + metrics.header_height + 2.0,
+                panel.x + 8.0 + (index % tabs_per_row) as f64 * tab_width,
+                panel.y + metrics.header_height + 2.0 + (index / tabs_per_row) as f64 * tab_stride,
                 tab_width,
-                48.0,
+                tab_target_height,
             );
             paint.push(PaintNode::RoundedRect {
-                rect: Rect::new(rect.x + 1.0, rect.y, (rect.width - 2.0).max(1.0), 46.0),
+                rect: Rect::new(
+                    rect.x + 1.0,
+                    rect.y,
+                    (rect.width - 2.0).max(1.0),
+                    tab_target_height - 2.0,
+                ),
                 radius: 0.0,
                 fill: Fill::Solid(if active { theme.selected } else { theme.card }),
                 stroke: if focused {
@@ -996,6 +1016,96 @@ mod launcher_tab_tests {
             title: "Launcher".into(),
             items,
         }
+    }
+
+    #[test]
+    fn portrait_launcher_stacks_rows_with_larger_text_and_touch_targets() {
+        let menu = launcher_fixture();
+        let renderer = crate::CairoRenderer::default();
+        for (width, height) in [
+            (784.0, 1216.0),
+            (448.0, 1216.0),
+            (240.0, 600.0),
+            (984.0, 1400.0),
+        ] {
+            let viewport = Viewport::new(width, height, 1.0).with_portrait_output(true);
+            let scene = layout_menu(
+                &menu,
+                &InteractionState::default(),
+                viewport,
+                &Theme::dark(),
+                &ToyText,
+                false,
+            );
+            let hits: Vec<_> = scene
+                .hits
+                .iter()
+                .filter(|hit| hit.actionable && hit.enabled)
+                .collect();
+            assert!(!hits.is_empty());
+            for hit in &hits {
+                assert!(hit.rect.width >= 48.0 && hit.rect.height >= 48.0, "{hit:?}");
+                assert!(hit.rect.x >= 0.0 && hit.rect.y >= 0.0);
+                assert!(hit.rect.right() <= width && hit.rect.bottom() <= height);
+                assert_eq!(
+                    scene.hit_test(
+                        hit.rect.x + hit.rect.width / 2.0,
+                        hit.rect.y + hit.rect.height / 2.0
+                    ),
+                    Some(hit.item_id.as_str())
+                );
+            }
+            let apps: Vec<_> = hits
+                .iter()
+                .filter(|hit| hit.item_id.starts_with("application."))
+                .collect();
+            assert!(apps.len() >= 2);
+            assert!(apps
+                .windows(2)
+                .all(|pair| pair[0].rect.x == pair[1].rect.x
+                    && pair[0].rect.bottom() <= pair[1].rect.y));
+            assert!(scene
+                .paint
+                .iter()
+                .any(|node| matches!(node, PaintNode::Text { text, style, .. }
+                if text == "Launcher" && style.size > 18.0)));
+            let buffer = renderer.render_scene(&scene).unwrap();
+            assert_eq!(buffer.info().width, width as i32);
+            assert_eq!(buffer.info().height, height as i32);
+        }
+    }
+
+    #[test]
+    fn portrait_selection_follows_last_row_and_preserves_touch_activation() {
+        let mut menu = launcher_fixture();
+        for index in 9..80 {
+            menu.items.push(MenuItemView::action(
+                format!("application.{index}"),
+                format!("App {index}"),
+            ));
+        }
+        let scene = layout_menu(
+            &menu,
+            &InteractionState {
+                selected_id: Some("application.79".into()),
+                ..InteractionState::default()
+            },
+            Viewport::new(784.0, 1216.0, 1.0).with_portrait_output(true),
+            &Theme::dark(),
+            &ToyText,
+            false,
+        );
+        assert!(scene.scroll.clipped);
+        let target = scene
+            .hits
+            .iter()
+            .find(|hit| hit.item_id == "application.79")
+            .unwrap();
+        assert!(target.rect.height >= 52.0);
+        assert_eq!(
+            scene.hit_test(target.rect.x + 24.0, target.rect.y + 24.0),
+            Some("application.79")
+        );
     }
 
     #[test]

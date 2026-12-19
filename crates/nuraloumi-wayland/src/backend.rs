@@ -417,6 +417,22 @@ impl WaylandBackend {
         outputs
     }
 
+    /// Determine the orientation using the surface's entered output, or
+    /// the first output before the initial enter event (the shell's target).
+    pub fn surface_is_portrait(&self, id: SurfaceId) -> bool {
+        self.state
+            .surfaces
+            .get(&id)
+            .and_then(|surface| {
+                surface
+                    .entered_outputs
+                    .iter()
+                    .find_map(|output_id| self.state.outputs.get(output_id))
+            })
+            .map(|record| record.info.is_portrait())
+            .unwrap_or_else(|| self.outputs().first().is_some_and(OutputInfo::is_portrait))
+    }
+
     pub fn create_panel(&mut self, config: PanelConfig) -> Result<SurfaceId> {
         self.create_panel_at(config, PanelEdge::Top)
     }

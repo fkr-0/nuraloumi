@@ -109,6 +109,13 @@ impl OutputInfo {
             Some((width, height))
         }
     }
+
+    /// Orientation of the compositor's logical output, not of its physical
+    /// mode or of an individual (often narrow) menu surface.
+    pub fn is_portrait(&self) -> bool {
+        self.logical_size()
+            .is_some_and(|(width, height)| height > width)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -882,6 +889,33 @@ mod tests {
     fn logical_output_size_requires_a_valid_mode() {
         let output = OutputInfo::new(OutputId(1));
         assert_eq!(output.logical_size(), None);
+        assert!(!output.is_portrait());
+    }
+
+    #[test]
+    fn portrait_follows_logical_axes_for_all_transforms() {
+        let mut output = OutputInfo::new(OutputId(1));
+        for scale in [1, 2] {
+            output.scale = scale;
+            for transform in [
+                OutputTransform::Normal,
+                OutputTransform::Rotate90,
+                OutputTransform::Rotate180,
+                OutputTransform::Rotate270,
+                OutputTransform::Flipped,
+                OutputTransform::Flipped90,
+                OutputTransform::Flipped180,
+                OutputTransform::Flipped270,
+            ] {
+                output.transform = transform;
+                output.mode_width = 1280;
+                output.mode_height = 800;
+                assert_eq!(output.is_portrait(), transform.swaps_axes());
+                output.mode_width = 800;
+                output.mode_height = 1280;
+                assert_eq!(output.is_portrait(), !transform.swaps_axes());
+            }
+        }
     }
 
     #[test]

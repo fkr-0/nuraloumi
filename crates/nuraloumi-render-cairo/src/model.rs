@@ -88,6 +88,8 @@ pub struct Viewport {
     pub height: f64,
     /// Output scale. Geometry and hit testing remain logical.
     pub scale: f64,
+    /// True for a portrait output, not merely a narrow popup on landscape.
+    pub portrait_output: bool,
 }
 
 impl Viewport {
@@ -96,7 +98,13 @@ impl Viewport {
             width: width.max(1.0),
             height: height.max(1.0),
             scale: scale.max(1.0),
+            portrait_output: false,
         }
+    }
+
+    pub fn with_portrait_output(mut self, portrait: bool) -> Self {
+        self.portrait_output = portrait;
+        self
     }
 
     pub fn logical_rect(self) -> Rect {

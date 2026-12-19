@@ -790,7 +790,7 @@ fn run_live(
         refresh_workspace_snapshot(&mut snapshot, &backend);
     }
 
-    let output = backend.outputs().into_iter().next();
+    let mut output = backend.outputs().into_iter().next();
     let panel_surface = backend
         .create_panel_at(
             WaylandPanelConfig {
@@ -907,6 +907,23 @@ fn run_live(
             backend
                 .blocking_dispatch()
                 .map_err(|error| format!("Wayland dispatch failed: {error}"))?;
+        }
+        // The compositor owns orientation. Refresh the selected output before
+        // opening new popups; a transient opened on the old geometry is
+        // dismissed rather than leaving stale input regions during rotation.
+        if let Some(current) = output.as_ref().and_then(|previous| {
+            backend
+                .outputs()
+                .into_iter()
+                .find(|candidate| candidate.id == previous.id)
+        }) {
+            if output.as_ref().and_then(|previous| previous.logical_size())
+                != current.logical_size()
+            {
+                close_live_menu(&mut backend, &mut panel, &mut active_menu)?;
+                panel_scene = None;
+            }
+            output = Some(current);
         }
         ipc_runtime.clear_wakeup();
         while let Some(request) = ipc_runtime.take_reload() {
@@ -2206,16 +2223,9 @@ fn run_live(
 }
 
 // Preserve the output boundary even on reduced-resolution fixtures.
+#[cfg(test)]
 fn bounded_menu_height(output_height: u32, panel_height: u32) -> u32 {
-    output_height
-        .saturating_sub(
-            panel_height
-                .saturating_add(PANEL_MENU_GAP)
-                .saturating_add(16),
-        )
-        .min(720)
-        .min(output_height.saturating_sub(panel_height))
-        .max(1)
+    nuraloumi_shell::menu_surface_height(output_height, panel_height, PANEL_MENU_GAP, 720)
 }
 
 fn open_live_menu(
@@ -2227,33 +2237,17 @@ fn open_live_menu(
     family: MenuFamily,
 ) -> Result<LiveMenu, String> {
     let fullscreen = family == MenuFamily::Launcher && config.launcher_fullscreen;
-    let requested_width = output
-        .and_then(|output| {
-            let scale = output.scale.max(1) as u32;
-            (output.mode_width > 0).then_some(output.mode_width as u32 / scale)
-        })
-        .map(|width| {
-            if fullscreen {
-                width.saturating_sub(16).max(240)
-            } else {
-                config.menu_width.min(width.saturating_sub(16).max(240))
-            }
-        })
-        .unwrap_or(config.menu_width);
-    let requested_height = output
-        .and_then(|output| {
-            let scale = output.scale.max(1) as u32;
-            (output.mode_height > 0).then_some(output.mode_height as u32 / scale)
-        })
-        .map(|height| {
-            let available = bounded_menu_height(height, config.effective_panel_height());
-            if family == MenuFamily::Power {
-                available.min(574)
-            } else {
-                available
-            }
-        })
-        .unwrap_or(640);
+    let (requested_width, requested_height) = nuraloumi_shell::menu_surface_size(
+        output,
+        config,
+        fullscreen,
+        PANEL_MENU_GAP,
+        if family == MenuFamily::Power {
+            574
+        } else {
+            720
+        },
+    );
 
     // Sway has already removed the panel's exclusive zone from the menu's
     // available layout area. Adding panel_height here reserves it twice:
@@ -2469,35 +2463,37 @@ fn render_menu_and_present(
         f64::from(logical_width),
         f64::from(logical_height),
         f64::from(scale.max(1)),
-    );
+    )
+    .with_portrait_output(backend.surface_is_portrait(surface));
     let theme_tokens = config.active_theme_tokens();
     let presentation_menu = shell.renderer_presentation_menu();
-    let (scene, mut buffer) = if shell.menu.id == "power" && viewport.height >= 570.0 {
-        let scene = quick_status::scene(
-            &presentation_menu,
-            snapshot,
-            shell.state.selected_id.as_deref(),
-            shell.pending_confirmation.as_deref(),
-            viewport,
-            RenderTheme::from(theme_tokens),
-        );
-        let buffer = renderer
-            .render_scene(&scene)
-            .map_err(|error| format!("Cairo quick status render failed: {error}"))?;
-        (scene, buffer)
-    } else {
-        render_menu_with_scroll(
-            renderer,
-            &presentation_menu,
-            &shell.state,
-            viewport,
-            theme_tokens,
-            RenderOptions::default(),
-            transition,
-            manual_scroll,
-        )
-        .map_err(|error| format!("Cairo menu render failed: {error}"))?
-    };
+    let (scene, mut buffer) =
+        if shell.menu.id == "power" && viewport.height >= 570.0 && !viewport.portrait_output {
+            let scene = quick_status::scene(
+                &presentation_menu,
+                snapshot,
+                shell.state.selected_id.as_deref(),
+                shell.pending_confirmation.as_deref(),
+                viewport,
+                RenderTheme::from(theme_tokens),
+            );
+            let buffer = renderer
+                .render_scene(&scene)
+                .map_err(|error| format!("Cairo quick status render failed: {error}"))?;
+            (scene, buffer)
+        } else {
+            render_menu_with_scroll(
+                renderer,
+                &presentation_menu,
+                &shell.state,
+                viewport,
+                theme_tokens,
+                RenderOptions::default(),
+                transition,
+                manual_scroll,
+            )
+            .map_err(|error| format!("Cairo menu render failed: {error}"))?
+        };
     paint_window_thumbnail_overlays(&scene, &mut buffer, snapshot)?;
     present_buffer(backend, surface, &mut buffer)?;
     Ok(scene)

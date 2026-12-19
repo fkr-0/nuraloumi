@@ -343,12 +343,9 @@ fn run_workspace_probe() -> Result<(), String> {
 }
 
 // A minimum 240px menu must never override the compositor's available height.
+#[cfg(test)]
 fn bounded_menu_height(output_height: u32, panel_height: u32) -> u32 {
-    output_height
-        .saturating_sub(panel_height.saturating_add(16))
-        .min(720)
-        .min(output_height.saturating_sub(panel_height))
-        .max(1)
+    nuraloumi_shell::menu_surface_height(output_height, panel_height, 0, 720)
 }
 
 fn run_live(
@@ -388,28 +385,13 @@ fn run_live(
     }
 
     let output = backend.outputs().into_iter().next();
-    let requested_width = output
-        .as_ref()
-        .and_then(|output| {
-            let scale = output.scale.max(1) as u32;
-            (output.mode_width > 0).then_some(output.mode_width as u32 / scale)
-        })
-        .map(|width| {
-            if config.launcher_fullscreen && shell.menu.id == "launcher" {
-                width.saturating_sub(16).max(240)
-            } else {
-                config.menu_width.min(width.saturating_sub(16).max(240))
-            }
-        })
-        .unwrap_or(config.menu_width);
-    let requested_height = output
-        .as_ref()
-        .and_then(|output| {
-            let scale = output.scale.max(1) as u32;
-            (output.mode_height > 0).then_some(output.mode_height as u32 / scale)
-        })
-        .map(|height| bounded_menu_height(height, config.effective_panel_height()))
-        .unwrap_or(640);
+    let (requested_width, requested_height) = nuraloumi_shell::menu_surface_size(
+        output.as_ref(),
+        &config,
+        config.launcher_fullscreen && shell.menu.id == "launcher",
+        0,
+        720,
+    );
 
     let dismiss_backdrop_enabled = dismiss_backdrop_enabled_for_renderer(
         config.menu_dismissal,
@@ -490,6 +472,19 @@ fn run_live(
             backend
                 .blocking_dispatch()
                 .map_err(|error| format!("Wayland dispatch failed: {error}"))?;
+        }
+        // A transient configured for the old output must not retain stale
+        // hit regions. The next invocation uses the new logical geometry.
+        if let Some(previous) = &output {
+            if backend
+                .outputs()
+                .into_iter()
+                .find(|current| current.id == previous.id)
+                .is_some_and(|current| current.logical_size() != previous.logical_size())
+            {
+                close_live_surfaces(&mut backend, surface, dismiss_surface)?;
+                return Ok(());
+            }
         }
         let toplevel_changed = backend.drain_toplevel_events().count() > 0;
         let workspace_changed = backend.drain_workspace_events().count() > 0;
@@ -855,7 +850,8 @@ fn render_and_present(
         f64::from(logical_width),
         f64::from(logical_height),
         f64::from(scale.max(1)),
-    );
+    )
+    .with_portrait_output(backend.surface_is_portrait(surface));
     let (scene, mut buffer) = render_menu_with_scroll(
         renderer,
         &shell.menu,

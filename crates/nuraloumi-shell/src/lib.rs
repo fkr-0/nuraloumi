@@ -54,6 +54,48 @@ pub enum PanelEdge {
     Right,
 }
 
+/// Shared logical menu sizing for standalone and panel-owned layer surfaces.
+/// Portrait is derived from the transformed output, never from popup aspect.
+pub fn menu_surface_size(
+    output: Option<&nuraloumi_wayland::OutputInfo>,
+    config: &ShellConfig,
+    fullscreen: bool,
+    extra_gap: u32,
+    landscape_cap: u32,
+) -> (u32, u32) {
+    let Some(output) = output else {
+        return (config.menu_width, 640);
+    };
+    let Some((width, height)) = output.logical_size() else {
+        return (config.menu_width, 640);
+    };
+    let available_width = width.saturating_sub(16).max(1);
+    let width = if fullscreen {
+        available_width
+    } else {
+        config.menu_width.min(available_width)
+    };
+    let height = menu_surface_height(
+        height,
+        config.effective_panel_height(),
+        extra_gap,
+        if output.is_portrait() {
+            u32::MAX
+        } else {
+            landscape_cap
+        },
+    );
+    (width, height)
+}
+
+pub fn menu_surface_height(output_height: u32, panel_height: u32, extra_gap: u32, cap: u32) -> u32 {
+    output_height
+        .saturating_sub(panel_height.saturating_add(extra_gap).saturating_add(16))
+        .min(cap)
+        .min(output_height.saturating_sub(panel_height))
+        .max(1)
+}
+
 pub fn build_appearance_menu(selected: ThemePalette) -> MenuModel {
     let mut items = vec![section("appearance.palettes", "Color theme")];
     for (palette, label, detail) in [
@@ -3944,6 +3986,79 @@ mod tests {
         assert!(windows.items.iter().any(|item| {
             item.id == "launcher.windows.empty" && item.label == "No windows detected"
         }));
+    }
+
+    #[test]
+    fn mock_rotated_output_sizes_and_renders_portrait_menu() {
+        use nuraloumi_render_cairo::{CairoRenderer, RenderOptions, Viewport};
+        use nuraloumi_wayland::{OutputId, OutputInfo, OutputTransform};
+        let mut output = OutputInfo {
+            id: OutputId(1),
+            name: None,
+            description: None,
+            physical_width_mm: 0,
+            physical_height_mm: 0,
+            mode_width: 1280,
+            mode_height: 800,
+            refresh_mhz: 60000,
+            scale: 1,
+            transform: OutputTransform::Normal,
+        };
+        let config = ShellConfig::default();
+        let renderer = CairoRenderer::default();
+        let menu = build_family(MenuFamily::Launcher, &FixtureSnapshot::default());
+        let state = MenuState::default();
+        for transform in [
+            OutputTransform::Normal,
+            OutputTransform::Rotate90,
+            OutputTransform::Rotate270,
+            OutputTransform::Rotate180,
+        ] {
+            output.transform = transform;
+            let (width, height) = menu_surface_size(Some(&output), &config, true, 0, 720);
+            let portrait = output.is_portrait();
+            assert_eq!(
+                (width, height),
+                if portrait { (784, 1216) } else { (1264, 720) }
+            );
+            let (compact_width, compact_height) =
+                menu_surface_size(Some(&output), &config, false, 0, 720);
+            assert_eq!((compact_width, compact_height), (448, height));
+            let viewport = Viewport::new(f64::from(width), f64::from(height), 1.0)
+                .with_portrait_output(portrait);
+            let (scene, buffer) = render_menu_follow_selection(
+                &renderer,
+                &menu,
+                &state,
+                viewport,
+                &nuraloumi_core::DARK_THEME,
+                RenderOptions::default(),
+                None,
+            )
+            .unwrap();
+            assert_eq!(
+                (buffer.info().width, buffer.info().height),
+                (width as i32, height as i32)
+            );
+            assert!(scene.hits.iter().any(|hit| hit.actionable && hit.enabled));
+            if portrait {
+                assert!(scene
+                    .hits
+                    .iter()
+                    .filter(|hit| hit.actionable && hit.enabled)
+                    .all(|hit| hit.rect.width >= 48.0
+                        && hit.rect.height >= 48.0
+                        && hit.rect.right() <= f64::from(width)
+                        && hit.rect.bottom() <= f64::from(height)));
+            }
+        }
+        output.scale = 2;
+        output.transform = OutputTransform::Rotate90;
+        assert_eq!(
+            menu_surface_size(Some(&output), &config, true, 0, 720),
+            (384, 576)
+        );
+        assert_eq!(menu_surface_size(None, &config, true, 0, 720), (448, 640));
     }
 
     #[test]
