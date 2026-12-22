@@ -66,11 +66,14 @@ struct BufferLifecycle {
 impl BufferLifecycle {
     fn plan(&self, spec: BufferSpec) -> AllocationPlan {
         if self.spec != Some(spec) {
-            return if self.busy.iter().any(|busy| *busy) {
-                AllocationPlan::WouldBlock
-            } else {
-                AllocationPlan::Reallocate
-            };
+            // A size/format change must not wait for the old buffers to be
+            // released: the compositor keeps the currently attached buffer
+            // until a new one replaces it (wlroots' Pixman renderer never
+            // releases it), so waiting would deadlock every live rotation or
+            // output resize. Destroying a still-held wl_buffer is legal; its
+            // content stays valid for the compositor and release events from
+            // the old generation are ignored.
+            return AllocationPlan::Reallocate;
         }
         self.busy
             .iter()
@@ -329,24 +332,35 @@ mod tests {
         lifecycle.mark_busy(0);
         lifecycle.mark_busy(1);
 
+        // Same size: never allocate past two busy slots.
+        assert_eq!(lifecycle.plan(spec(100, 40)), AllocationPlan::WouldBlock);
+        // A new size reallocates; the lifecycle is only reset by reallocated().
         for width in 101..200 {
-            assert_eq!(lifecycle.plan(spec(width, 40)), AllocationPlan::WouldBlock);
+            assert_eq!(lifecycle.plan(spec(width, 40)), AllocationPlan::Reallocate);
             assert_eq!(lifecycle.busy, [true, true]);
         }
     }
 
     #[test]
-    fn resize_waits_until_all_old_buffers_are_released() {
+    fn resize_reallocates_even_while_the_old_buffer_is_still_held() {
         let mut lifecycle = BufferLifecycle::default();
         lifecycle.reallocated(spec(100, 40));
         lifecycle.mark_busy(0);
-        assert_eq!(lifecycle.plan(spec(200, 40)), AllocationPlan::WouldBlock);
-        lifecycle.release(BufferKey {
+        let old_key = BufferKey {
             surface: SurfaceId(1),
             slot: 0,
             generation: lifecycle.generation,
-        });
+        };
+        // Regression: the compositor holds the attached buffer (never released
+        // under a Pixman renderer); a rotation must still get a new buffer.
         assert_eq!(lifecycle.plan(spec(200, 40)), AllocationPlan::Reallocate);
+        lifecycle.reallocated(spec(200, 40));
+        assert_eq!(lifecycle.busy, [false, false]);
+        assert_eq!(lifecycle.plan(spec(200, 40)), AllocationPlan::Reuse(0));
+        // A late release of the destroyed old buffer must not free a new slot.
+        lifecycle.mark_busy(0);
+        assert!(!lifecycle.release(old_key));
+        assert!(lifecycle.busy[0]);
     }
 
     #[test]

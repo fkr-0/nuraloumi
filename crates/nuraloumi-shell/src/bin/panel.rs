@@ -2799,6 +2799,11 @@ fn build_panel_scene(
                     .value
                     .as_deref()
                     .is_some_and(|value| value.to_ascii_lowercase().contains("muted")),
+                snapshot
+                    .wifi_networks
+                    .iter()
+                    .find(|network| network.connected)
+                    .and_then(|network| network.signal_percent),
             );
         } else if affordance.id != "power" && affordance.id != "clock" {
             let marker = if horizontal {
@@ -2954,6 +2959,18 @@ fn stroke_panel_icon_path(
     }
 }
 
+/// Number of lit Wi-Fi icon pieces (1..=4) for a signal percentage; an
+/// unknown signal keeps the full icon.
+fn wifi_icon_level(signal_percent: Option<u8>) -> u8 {
+    match signal_percent {
+        None => 4,
+        Some(percent) if percent >= 75 => 4,
+        Some(percent) if percent >= 50 => 3,
+        Some(percent) if percent >= 25 => 2,
+        Some(_) => 1,
+    }
+}
+
 /// Font-independent status icons: missing Nerd Fonts must not make Wi-Fi
 /// and volume controls indistinguishable on the ARMv7 software path.
 fn draw_panel_status_icon(
@@ -2962,6 +2979,7 @@ fn draw_panel_status_icon(
     rect: Rect,
     color: Color,
     muted: bool,
+    signal_percent: Option<u8>,
 ) {
     let cx = rect.x + 18.0;
     let cy = rect.y + rect.height / 2.0;
@@ -2976,6 +2994,11 @@ fn draw_panel_status_icon(
             }
         }
         "network" => {
+            // Lit pieces follow the signal: dot, inner, middle, outer arc.
+            // An unknown level keeps the full icon.
+            let level = wifi_icon_level(signal_percent);
+            let dim = Color::rgba(color.r, color.g, color.b, color.a / 4);
+            let tone = |needed: u8| if level >= needed { color } else { dim };
             stroke_panel_icon_path(
                 paint,
                 center,
@@ -2987,7 +3010,7 @@ fn draw_panel_status_icon(
                     (7.0, -7.0),
                     (11.0, -4.0),
                 ],
-                color,
+                tone(4),
             );
             stroke_panel_icon_path(
                 paint,
@@ -2999,9 +3022,14 @@ fn draw_panel_status_icon(
                     (3.0, -3.0),
                     (7.0, 0.0),
                 ],
-                color,
+                tone(3),
             );
-            stroke_panel_icon_path(paint, center, &[(-3.0, 4.0), (0.0, 2.0), (3.0, 4.0)], color);
+            stroke_panel_icon_path(
+                paint,
+                center,
+                &[(-3.0, 4.0), (0.0, 2.0), (3.0, 4.0)],
+                tone(2),
+            );
             paint.push(PaintNode::FillRect {
                 rect: Rect::new(cx - 1.5, cy + 7.0, 3.0, 3.0),
                 color,
@@ -4265,6 +4293,19 @@ fn next_value(args: &mut impl Iterator<Item = String>, option: &str) -> Result<S
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wifi_icon_levels_follow_signal_and_unknown_stays_full() {
+        assert_eq!(wifi_icon_level(None), 4);
+        assert_eq!(wifi_icon_level(Some(100)), 4);
+        assert_eq!(wifi_icon_level(Some(75)), 4);
+        assert_eq!(wifi_icon_level(Some(74)), 3);
+        assert_eq!(wifi_icon_level(Some(50)), 3);
+        assert_eq!(wifi_icon_level(Some(49)), 2);
+        assert_eq!(wifi_icon_level(Some(25)), 2);
+        assert_eq!(wifi_icon_level(Some(24)), 1);
+        assert_eq!(wifi_icon_level(Some(0)), 1);
+    }
+
     #[test]
     fn osk_opt_in_hit_is_touch_sized_and_obeys_side() {
         use super::*;

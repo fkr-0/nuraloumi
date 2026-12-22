@@ -114,7 +114,9 @@ fn network_refresh_preserves_recent_last_good_and_recovers_after_nmcli_failure()
         ],
         calls.clone(),
     );
-    let provider = NetworkProvider::new(runner).with_timestamp(Some(42));
+    let provider = NetworkProvider::new(runner)
+        .with_timestamp(Some(42))
+        .with_sysfs_net_root("/nonexistent-nuraloumi-net-root");
     let mut cache = CachedProvider::new(provider, policy());
     assert_eq!(calls.get(), 0, "construction must not execute a command");
 
