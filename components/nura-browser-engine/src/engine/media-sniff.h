@@ -85,6 +85,14 @@ nura_media_sniff_on_message(WebKitUserContentManager *manager, JSCValue *value,
         /* The sandboxed engine cannot start a player: pause the page and let the
          * outer launcher (which reads this log line) open the native player. */
         g_message("NURA_MEDIA_HANDOFF %s", text);
+        /* The app discards engine stderr, so also publish the request as a file
+         * in the (shared) runtime directory for the outer watcher. */
+        const gchar *hf = g_getenv("NURABROWSER_HANDOFF_FILE");
+        if (hf && *hf) {
+            g_autoptr(GError) err = NULL;
+            if (!g_file_set_contents(hf, text, -1, &err))
+                g_message("NURA_MEDIA_HANDOFF_FILE_FAILED %s", err->message);
+        }
         if (user_data)
             webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(user_data),
                 "document.querySelectorAll('video').forEach(v => { try { v.pause(); } catch (_) {} });",
