@@ -9,6 +9,7 @@
 #include <wpe/wpe-platform.h>
 
 #include "lite-player.h"
+#include "media-sniff.h"
 #include "../navigation/startup.h"
 
 #include <errno.h>
@@ -385,6 +386,7 @@ activate_webkit_tab(WebKitWebView *old, WebKitWebView *next,
     }
     if (!g_object_get_data(G_OBJECT(next), "nura-engine-signals")) {
         nura_install_lite_player(next);
+        nura_install_media_sniff(next);
         g_signal_connect(next, "web-process-terminated",
                          G_CALLBACK(on_web_process_terminated), engine);
         g_signal_connect(next, "load-failed", G_CALLBACK(on_load_failed), engine);
@@ -676,6 +678,7 @@ nurabrowser_engine_run(const NuraBrowserOptions *options)
     }
 
     nura_install_lite_player(engine.context.view);
+    nura_install_media_sniff(engine.context.view);
     engine.wpe_view = webkit_web_view_get_wpe_view(engine.context.view);
     if (!engine.wpe_view) {
         g_printerr("nura-browser: WPEPlatform view unavailable (verify WPE 2.54+ build)\n");
