@@ -171,6 +171,26 @@ impl Swipe {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rotation_cancels_captured_swipe_and_uses_new_logical_width() {
+        let mut swipe = Swipe::default();
+        swipe.begin(1, Some("row"), 600.0, 60.0);
+        assert!(matches!(
+            swipe.move_to(1, 150.0, 60.0),
+            SwipeOutcome::Captured { .. }
+        ));
+        swipe.cancel();
+        assert_eq!(swipe.release(1, 800.0, true), SwipeOutcome::None);
+        assert!(swipe.suppress_click());
+        for width in [800.0, 1280.0, 800.0] {
+            swipe.begin(2, Some("row"), 500.0, 60.0);
+            swipe.move_to(2, 500.0 - width * 0.4, 60.0);
+            assert!(matches!(
+                swipe.release(2, width, true),
+                SwipeOutcome::Dismiss { .. }
+            ));
+        }
+    }
     fn drag(dx: f64, dy: f64) -> (Swipe, SwipeOutcome) {
         let mut s = Swipe::default();
         s.begin(1, Some("n1"), 50.0, 50.0);

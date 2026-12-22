@@ -275,6 +275,49 @@ pub fn browser_scene(
 mod tests {
     use super::*;
 
+    #[test]
+    fn rotated_browser_chrome_reflows_grid_and_preserves_primary_hits() {
+        let ui = super::super::BrowserUi::fixture();
+        let menu = ui.menu();
+        let state = MenuState::new(&menu);
+        assert_eq!(action_columns(1280.0), 4);
+        assert_eq!(action_columns(800.0), 3);
+        for (width, height) in [(1280.0, 800.0), (800.0, 1280.0), (1280.0, 800.0)] {
+            let viewport = Viewport::new(width, height, 1.0);
+            let scene = browser_scene(&menu, &state, viewport, &nuraloumi_core::DARK_THEME, 0.0);
+            for hit in &scene.hits {
+                assert!(hit.rect.x >= 0.0 && hit.rect.y >= 0.0);
+                assert!(hit.rect.right() <= width + 1e-8 && hit.rect.bottom() <= height + 1e-8);
+                if ACTIONS.contains(&hit.item_id.as_str())
+                    || hit.item_id == "browser.address"
+                    || hit
+                        .item_id
+                        .strip_prefix("browser.tab.")
+                        .is_some_and(|id| id.parse::<usize>().is_ok())
+                {
+                    assert!(hit.rect.width >= 48.0 && hit.rect.height >= 48.0, "{hit:?}");
+                    if hit.enabled {
+                        assert_eq!(
+                            scene.hit_test(
+                                hit.rect.x + hit.rect.width / 2.0,
+                                hit.rect.y + hit.rect.height / 2.0
+                            ),
+                            Some(hit.item_id.as_str())
+                        );
+                    }
+                }
+            }
+            assert!(scene.scroll.viewport.height > 0.0);
+            let buffer = nuraloumi_render_cairo::CairoRenderer::default()
+                .render_scene(&scene)
+                .unwrap();
+            assert_eq!(
+                (buffer.info().width, buffer.info().height),
+                (width as i32, height as i32)
+            );
+        }
+    }
+
     /// Frozen reference for the old prefix-allocation and remeasurement loop.
     fn legacy_bounded_text(label: &str, width: f64, style: TextStyle) -> String {
         if width <= 0.0 {

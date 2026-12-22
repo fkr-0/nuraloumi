@@ -663,6 +663,39 @@ impl WaylandBackend {
         Ok(())
     }
 
+    /// Change a fixed-size layer surface in place. The compositor's next
+    /// Configure remains authoritative; never draw a guessed buffer size.
+    /// Both dimensions must be nonzero (panels use their existing anchor path).
+    pub fn resize_layer_surface(&mut self, id: SurfaceId, width: u32, height: u32) -> Result<bool> {
+        if width == 0 || height == 0 {
+            return Err(BackendError::InvalidSurfaceConfig(
+                "layer resize dimensions must both be non-zero".into(),
+            ));
+        }
+        let record = self
+            .state
+            .surfaces
+            .get_mut(&id)
+            .ok_or(BackendError::UnknownSurface(id.0))?;
+        if record.closed {
+            return Err(BackendError::SurfaceClosed(id.0));
+        }
+        let SurfaceRole::Layer(layer) = &record.role else {
+            return Err(BackendError::InvalidSurfaceConfig(
+                "layer resize requires a layer surface".into(),
+            ));
+        };
+        if (record.requested_width, record.requested_height) == (width, height) {
+            return Ok(false);
+        }
+        record.requested_width = width;
+        record.requested_height = height;
+        layer.set_size(width, height);
+        record.surface.commit();
+        self.flush()?;
+        Ok(true)
+    }
+
     pub fn set_window_fullscreen(&mut self, id: SurfaceId, fullscreen: bool) -> Result<()> {
         let record = self
             .state

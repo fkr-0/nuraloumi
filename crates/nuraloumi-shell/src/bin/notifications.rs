@@ -1087,6 +1087,11 @@ fn run(config: ShellConfig, fixture_mode: bool) -> Result<(), String> {
                     height,
                     scale,
                 } => {
+                    if geometry != Some((width, height, scale)) {
+                        ui.reset_gestures();
+                        ui.touch_cancel(&[]);
+                        scene = None;
+                    }
                     geometry = Some((width, height, scale));
                     redraw = true;
                 }

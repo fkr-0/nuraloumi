@@ -518,11 +518,28 @@ fn run(
     }
     backend.blocking_dispatch().map_err(|e| e.to_string())?;
     let output = backend.outputs().into_iter().next();
-    let width = config.menu_width.clamp(720, 820);
+    let output_id = output.as_ref().map(|o| o.id);
+    let mut output_geometry = output
+        .as_ref()
+        .map(|o| (o.logical_size(), o.transform, o.scale));
+    let overlay_size = |size| {
+        nuraloumi_shell::responsive_overlay_size(
+            size,
+            config.menu_width.clamp(720, 820),
+            312,
+            480,
+            16,
+            config
+                .effective_panel_height()
+                .saturating_mul(2)
+                .saturating_add(16),
+        )
+    };
+    let (width, height) = overlay_size(output.as_ref().and_then(|o| o.logical_size()));
     let surface = backend
         .create_menu(MenuConfig {
             width,
-            height: 312,
+            height,
             margin_top: config.panel_height as i32,
             margin_left: 0,
             output: output.as_ref().map(|o| o.id),
@@ -540,6 +557,27 @@ fn run(
     loop {
         let tick = dispatch_until_event(&mut backend, ui.page.is_loading)?;
         let mut redraw = rpc.apply_terminal(&mut ui);
+        if let Some(current) = backend
+            .outputs()
+            .into_iter()
+            .find(|o| Some(o.id) == output_id)
+        {
+            let key = Some((current.logical_size(), current.transform, current.scale));
+            if output_geometry != key {
+                output_geometry = key;
+                press.reset();
+                drag = BrowserScrollDrag::default();
+                let (w, h) = overlay_size(current.logical_size());
+                if backend
+                    .resize_layer_surface(surface, w, h)
+                    .map_err(|e| e.to_string())?
+                {
+                    geometry = None;
+                    scene = None;
+                }
+                redraw = true;
+            }
+        }
         if tick && rpc.poll_terminal().is_none() {
             redraw |= refresh_chrome_if_changed(&mut ui, &mut rpc);
         }
@@ -554,6 +592,11 @@ fn run(
                     height,
                     scale,
                 } => {
+                    if geometry != Some((width, height, scale)) {
+                        press.reset();
+                        drag = BrowserScrollDrag::default();
+                        scene = None;
+                    }
                     geometry = Some((width, height, scale));
                     redraw = true;
                 }
