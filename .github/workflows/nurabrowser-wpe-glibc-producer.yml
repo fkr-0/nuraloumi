@@ -2,8 +2,14 @@ name: NuraBrowser WPE ARMv7 glibc (Debian 13) candidate
 
 # Debian twin of nurabrowser-wpe-musl-producer.yml: the same pinned WPE 2.54.2 source, patches
 # and Tegra2 flags, built on a Debian 13 (trixie) armhf userspace so the result matches the
-# tablet's own glibc/ICU. Dispatch only; unqualified candidate evidence, never a release.
+# tablet's own glibc/ICU. Unqualified candidate evidence, never a release.
+# Triggers: workflow_dispatch (once the file is on the default branch) or a push to a dedicated
+# branch: ci/wpe-glibc-configure-* = dependency/configure check only, ci/wpe-glibc-full-* = full build.
 on:
+  push:
+    branches:
+      - 'ci/wpe-glibc-configure-*'
+      - 'ci/wpe-glibc-full-*'
   workflow_dispatch:
     inputs:
       media_enabled:
@@ -68,12 +74,13 @@ jobs:
       - name: Build native Debian 13 ARMv7 candidate in isolated container
         shell: bash
         env:
-          MEDIA: ${{ inputs.media_enabled && '1' || '0' }}
-          DEPTH: ${{ (inputs.media_enabled && inputs.depth_patch) && '1' || '0' }}
-          LIVE: ${{ inputs.live_patch && '1' || '0' }}
-          JIT: ${{ inputs.baseline_jit && '1' || '0' }}
-          GBM: ${{ inputs.gpu_gbm_enabled && '1' || '0' }}
-          CONFIGURE_ONLY: ${{ inputs.configure_only && '1' || '0' }}
+          # push events carry no inputs: media + depth patch on, everything else off.
+          MEDIA: ${{ (github.event_name == 'push' || inputs.media_enabled) && '1' || '0' }}
+          DEPTH: ${{ (github.event_name == 'push' || (inputs.media_enabled && inputs.depth_patch)) && '1' || '0' }}
+          LIVE: ${{ (github.event_name == 'workflow_dispatch' && inputs.live_patch) && '1' || '0' }}
+          JIT: ${{ (github.event_name == 'workflow_dispatch' && inputs.baseline_jit) && '1' || '0' }}
+          GBM: ${{ (github.event_name == 'workflow_dispatch' && inputs.gpu_gbm_enabled) && '1' || '0' }}
+          CONFIGURE_ONLY: ${{ ((github.event_name == 'workflow_dispatch' && inputs.configure_only) || (github.event_name == 'push' && startsWith(github.ref_name, 'ci/wpe-glibc-configure-'))) && '1' || '0' }}
         run: |
           set -euo pipefail
           mkdir -p target/wpe-producer-candidate
@@ -110,7 +117,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
       - name: Upload unqualified glibc candidate evidence
-        if: ${{ success() && !inputs.configure_only }}
+        if: ${{ success() && hashFiles('target/wpe-producer-candidate/nurabrowser-wpe-glibc-candidate.tar') != '' }}
         uses: actions/upload-artifact@v4
         with:
           name: nurabrowser-wpe-glibc-unqualified-${{ github.sha }}

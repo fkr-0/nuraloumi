@@ -38,10 +38,14 @@ class WpeGlibcProducerCiTests(unittest.TestCase):
             self.assertIn(needle, self.builder)
             self.assertIn(needle, self.musl)
 
-    def test_workflow_is_dispatch_only_native_armv7_debian_unqualified(self):
+    def test_workflow_triggers_native_armv7_debian_unqualified(self):
         self.assertIn("workflow_dispatch:", self.workflow)
         self.assertNotIn("pull_request:", self.workflow)
-        self.assertNotIn("push:", self.workflow)
+        # push only on dedicated CI branches, never main or release branches
+        self.assertIn("ci/wpe-glibc-configure-*", self.workflow)
+        self.assertIn("ci/wpe-glibc-full-*", self.workflow)
+        self.assertNotIn("- main", self.workflow)
+        self.assertNotIn("release/", self.workflow)
         self.assertIn("runs-on: ubuntu-24.04-arm", self.workflow)
         self.assertIn("--platform linux/arm/v7", self.workflow)
         self.assertIn("debian:trixie", self.workflow)
