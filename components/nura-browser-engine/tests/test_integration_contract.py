@@ -45,7 +45,7 @@ class IntegrationContractTests(unittest.TestCase):
     def test_actual_engine_uses_control_and_navigation_in_order(self):
         engine = self.text("src/engine/engine.c")
         self.assertIn('#include <wpe/wpe-platform.h>', engine)
-        startup = engine.index("nurabrowser_nav_attach(&engine.context);")
+        startup = engine.index("nurabrowser_nav_attach_initial(&engine.context,")
         control = engine.index("nurabrowser_control_start(&engine.context, socket_path, &error)")
         self.assertLess(startup, control)
         stop = engine.index("nurabrowser_control_stop(&engine->context)")
