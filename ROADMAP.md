@@ -2,7 +2,17 @@
 
 ## Mission
 
-Ship a coherent set of small, operating binaries for the SL101/Nura rapidly, while preserving a software-rendered recovery path and keeping every subsystem independently testable.
+Ship a coherent, hardware-independent Wayland shell, browser and player suite,
+with the SL101/Nura as a low-resource reference platform. Preserve a
+software-rendered recovery path and independent subsystem tests.
+
+NuraLoumi owns application source and generic build/test/package contracts;
+sl101_linux owns board support, private platform runtime assembly, release
+composition, deployment and physical qualification. sl101-integration is
+temporary coordination only. See [the two-project boundary](docs/architecture/PLATFORM-BOUNDARY.md).
+Source completion, host tests, ARM/ABI qualification and actual device
+acceptance are distinct. See [release history](CHANGELOG.md) and
+[the current steward queue](docs/qualification/STEWARD-20261217.md).
 
 ### Nura Browser migration — local integration, 2026-11-13
 
@@ -17,140 +27,71 @@ Ship a coherent set of small, operating binaries for the SL101/Nura rapidly, whi
       native C compile/link (not an ARMHF/device qualification).
 - [ ] Validate real WPE sandbox and Wayland pixels/touch, correct focus and
       compositing, and the ARMHF VFPv3-D16/no-NEON dependency closure.
-- [ ] Integrate supervised startup/crash recovery; qualify packaging and
-      independently review release ownership before device replacement.
+- [x] Implement supervised startup and lifecycle recovery in application source;
+      subsequent lifecycle fixes are merged on main.
+- [ ] Qualify the exact composed runtime and packaging on each platform:
+      real WPE sandbox, start/load/play/normal close, visible media pixels,
+      seek and recovery, resource bounds and no leftover owned processes.
+      Media producer defaults ON; GBM remains separately opt-in until
+      physical pixels are proven. No-video is a diagnostic profile.
+
+The December 16–17 [F2 lifecycle evidence](docs/qualification/SL101-WPE-UNCLEAN-EXIT-20261216-F2.md)
+records host tests and ARMHF SDK loader evidence, not physical product
+qualification. Matched media/runtime closure and 30-cycle device evidence
+remain outstanding.
 
 See docs/architecture/NURA-BROWSER-20261113.md and
 docs/ux/NURA-BROWSER-20261113.md for current contracts and release gates.
 
-## Patch releases — 0.0.x
+## Historical 0.0.x milestones — source status and remaining acceptance
 
-### 0.0.4 — on-device validation and binary deployment
+These original milestone names are retained for context, not proposed
+future version numbers. The 0.0.4-dev.1 changelog already records many of
+the formerly planned 0.0.5–0.0.8 surfaces. Their presence in the workspace
+does not certify every originally proposed behavior.
 
-Context: 0.0.3 shipped XKB keymap integration, dedicated binaries
-(`nuraloumi-run`, `nuraloumi-files`, `nuraloumi-windows`), glyph resolver
-callback, and panel-scope keybinding validation. None of the new surface
-binaries have been exercised on the real SL101 beyond the no-SIGILL smoke.
+| Historical milestone | Present in source / release history | Remaining acceptance (not claimed complete) |
+| --- | --- | --- |
+| 0.0.4 | Dedicated run/files/windows binaries, XKB navigation and glyph support | Exact composed build on target: layer-shell, touch, slider keyboard (German layout), decorations, RSS and first-frame latency. |
+| 0.0.5 | Resource monitor and task manager binaries, resource/process providers and glyph rendering | Verify live data, controls, panel/system integration, glyphs and performance on each target; exact ARMv7 ELF audit. |
+| 0.0.6 | Music and notification surfaces, native notification daemon, media/player controls and provider adapters | Live MPRIS and notification actions, provider data and transient dismissal across surfaces; cross-build and hardware smoke. |
+| 0.0.7 | Terminal/editor launchers, configurable quick-launch slots, clipboard surface | Verify configured launch geometry/lifecycle, clipboard behavior and touch/keyboard UX. |
+| 0.0.8 | Calendar surface and bounded calendar/weather providers | Real event integration, weather presentation, bounded refresh and idle resource measurements. |
 
-- [ ] Copy 0.0.3 release binaries to SL101 and run each dedicated binary
-      under labwc: confirm layer-shell role, touch input, and keyboard
-      navigation on all five executables.
-- [ ] Validate XKB keymap integration on the SL101 slider keyboard with
-      `XKB_DEFAULT_LAYOUT=de`: verify German QWERTZ keybinding positions,
-      shifted symbols, and menu text-search characters.
-- [ ] Verify that `labwc <windowRule identifier="*" serverDecoration="yes"/>`
-      does not interfere with NuraLoumi layer-shell overlays.
-- [ ] Measure idle RSS for the panel binary on SL101 and compare against
-      the 35 MiB combined budget; record first-interactive-frame latency.
-- [ ] Fix any regressions or crash bugs found during on-device validation.
-- [ ] Update qualification notes in CHANGELOG.md with real SL101 test
-      results and RSS/latency numbers.
+Retain the detailed acceptance targets from those milestones:
+- Resource/task surfaces: per-core CPU, RAM/swap, disk, thermal and network
+  data; bounded refresh without idle animation; sort/filter and confirmed
+  process actions; panel/system launch paths and readable glyphs.
+- Music/notifications: track metadata, player selection, 48 px controls,
+  bounded history, dismiss/action/confirmed clear-all; battery, brightness,
+  network and rapid touch/keyboard dismissal regression checks.
+- Terminal/editor/clipboard: configured terminal/editor selection, font
+  and geometry, close-on-exit, quick-launch touch targets, paste-on-tap;
+  section-header/separator rendering refinements.
+- Calendar/weather: today/month navigation, selected-day event list and
+  optional khal/ICS integration; bounded HTTP/cache, temperature,
+  condition and forecast; re-measure idle refresh overhead.
 
-Exit: every shipping binary runs correctly on the real SL101 with the
-German slider keyboard, and performance numbers are recorded.
-
-### 0.0.5 — resource monitor and process manager surfaces
-
-Context: `ResourceProvider` already delivers per-core CPU, memory, swap,
-root-filesystem, thermal, network I/O, disk I/O, and top-process data.
-`ProcessProvider` already delivers a ranked process list with PID, state,
-CPU %, and memory. Neither has a dedicated surface — the data only shows
-in the panel's status row and the menu's diagnostic tab.
-
-- [ ] Add `nuraloumi-resources` binary: full-surface resource monitor.
-      Per-core CPU bars, memory/swap arc or bar, disk usage, thermal
-      readings, network rx/tx rates. Cairo-rendered, no continuous
-      animation — poll-on-demand with a configurable refresh keybinding.
-- [ ] Add `nuraloumi-tasks` binary: process/task manager surface.
-      Sortable process list (CPU, memory, name), SIGTERM action on
-      selected process with confirmation gate, search/filter.
-- [ ] Wire both into the system sheet and panel as launchable entries.
-- [ ] Icon glyphs: implement a small Nerd Font / Unicode glyph table and
-      wire it into the launcher, system sheet, and new surface binaries
-      via the glyph resolver callback.
-- [ ] Cross-build and ELF-audit for armv7-unknown-linux-musleabihf.
-
-Exit: resource monitor and task manager run on SL101 with live data,
-glyphs display on all surfaces, within the performance budget.
-
-### 0.0.6 — music player and notification center
-
-Context: `MediaProvider` already does MPRIS/playerctl discovery with
-play/pause/next/previous actions. `NotificationProvider` already reads
-notification history with per-notification actions. Both are wired into
-the panel status strip but have no dedicated interaction surface.
-
-- [ ] Add `nuraloumi-music` binary: media player surface. Shows current
-      track artist/title, playback status, play/pause/prev/next touch
-      targets (>= 48 px), player selector when multiple MPRIS sources
-      exist. No album art (stays within wl_shm budget).
-- [ ] Add `nuraloumi-notifications` binary: notification center surface.
-      Scrollable notification list, per-notification dismiss, action
-      buttons, clear-all with confirmation. Bounded to the most recent
-      64 entries (existing provider cap).
-- [ ] Validate battery, brightness, and network providers against SL101
-      sysfs/nmcli; fix any parse errors or stale-state bugs.
-- [ ] Stress-test transient menu dismiss: rapid outside-press, touch
-      sequences, and keyboard escape across all surfaces.
-- [ ] Cross-build, ELF-audit, and SL101 smoke.
-
-Exit: music player controls MPRIS sources on SL101, notification center
-shows and dismisses real notifications, core providers return live data.
-
-### 0.0.7 — quick-launch terminal and editor surfaces
-
-Context: the SL101 slider keyboard makes it a keyboard-first device when
-open. Quick access to a terminal (foot) and an editor (neovim or emacs
--nw) through NuraLoumi surfaces removes friction.
-
-- [ ] Add `nuraloumi-terminal` binary: launches `foot` (or configured
-      terminal) with a specific layer-shell-aware geometry. Touch-friendly
-      font size default for SL101 screen. Close-on-exit lifecycle.
-- [ ] Add `nuraloumi-editor` binary: launches the configured `$EDITOR`
-      inside foot (or directly if the editor is graphical). Supports
-      `foot -e nvim`, `foot -e emacs -nw`, or direct `emacs` when
-      running as a Wayland native client.
-- [ ] Add configurable quick-launch slots to the panel: terminal and
-      editor get dedicated panel touch targets.
-- [ ] Clipboard history surface: read from `wl-copy`/`wl-paste`, show
-      recent clipboard entries, paste-on-tap.
-- [ ] Section-header and separator rendering refinements for the compact
-      dark theme (border opacity, section label weight).
-
-Exit: terminal and editor launch from the panel on SL101 with correct
-geometry; clipboard surface shows history.
-
-### 0.0.8 — calendar widget and weather
-
-Context: the SL101 is a personal tablet. A date-aware calendar grid and
-weather display turn the panel clock into a useful information surface.
-
-- [ ] Add `nuraloumi-calendar` binary: month-grid calendar surface.
-      Cairo-rendered day grid with today highlighted. Optional integration
-      with `khal` or local `.ics` files to show event dots on days.
-      Event list for selected day. Touch navigation between months.
-- [ ] Add weather display to the system sheet: fetch from `wttr.in` or
-      local weather provider via bounded HTTP (curl with timeout).
-      Temperature, condition icon (glyph), and forecast summary.
-      Cached with configurable refresh interval.
-- [ ] Provider hardening: ensure provider snapshot refresh stays bounded
-      (no continuous polling while idle), re-measure idle RSS with all
-      new surfaces loaded.
-- [ ] Cross-build, ELF-audit, and SL101 smoke.
-
-Exit: calendar grid renders on SL101 with optional khal event integration;
-weather shows in system sheet.
+Use the current reviewed application and matching platform runtime for
+physical acceptance, not a newly installed historical 0.0.3 binary.
+Record real qualification results, including the 35 MiB combined idle
+RSS goal and first-frame latency, rather than inferring them from host tests.
 
 ## Release 0.1.0 — operating vertical slice
 
 ### What 0.1.0 means
 
-All six crates build, the panel and launcher are usable on the SL101 as a
-daily touch shell on top of labwc, providers report live data, the config
-system is extensible enough that new surfaces slot in without code changes,
-external tools can push data into NuraLoumi via IPC, and the xtask pipeline
-produces a qualified deployment bundle. This is the first version intended
-for daily use on the device.
+The workspace version and local tag are 0.1.0 (2026-12-06). The tagged
+release contains menu dismissal corrections and opt-in hardware feedback;
+the changelog explicitly describes it as host-tested. Current main also
+contains later browser lifecycle and feature inventory fixes. All six
+crates built and the generic host checks passed in the December 17
+steward run; this is not a qualified deployment bundle.
+
+The intended vertical slice remains a usable daily touch shell with live
+providers, configuration, IPC and independently qualified platform
+composition. Device readiness is a separate acceptance goal, not a
+property inferred from the 0.1.0 version or tag.
 
 ### Upstream blockers (grate GPU driver, informational)
 
@@ -178,16 +119,21 @@ parallel:
   sl101_linux/docs/sl101-sway-egl-no-upstream-review-20261105.md.
   NuraLoumi's Cairo/wl_shm software path remains unaffected.
 
-None of these block 0.1.0. They affect the broader SL101 desktop experience.
+These historical platform issues do not invalidate the host-tested 0.1.0 tag. They may affect physical compositor/media qualification; current status and any required platform fixes belong to sl101_linux.
 
 ### Milestone detail
+
+The M0–M8 lists describe original design and exit criteria, not a fresh
+qualification verdict. Current source includes config validation/migration
+and IPC tooling; complete runtime integration and target acceptance must
+be evaluated separately.
 
 ### M0 — contracts and repository skeleton
 - [x] Register project and Git repository.
 - [x] Establish six non-overlapping crates.
 - [x] Freeze initial cross-crate contracts.
 - [x] Establish independent-review agent workflow.
-- [ ] All crates build on the host with placeholder implementations.
+- [x] All six crates build on the generic host (see the steward evidence).
 
 ### M1 — semantic core
 Deliver `nuraloumi-core`.
@@ -321,20 +267,14 @@ Exit: one command produces host release binaries plus an SL101 qualification bun
 
 The tablet becomes a usable daily device with its own personality.
 
-### New surfaces
-- Offline map viewer: pre-cached OSM tile renderer via Cairo. Bounded
-  tile cache on SD card. Pan/zoom via touch drag and pinch (if
-  compositor reports touch gestures) or keyboard arrows/+/-. Tile fetch
-  via curl when online; works fully offline once cached. No WebView.
-- RSS/feed reader: text-based, Cairo-rendered. OPML import, bounded
-  entry list, mark-read, open-in-browser action. Fits the dark compact
-  aesthetic and is uniquely suited to a small keyboard tablet.
-- Screenshot tool: invoke `grim` with output selection, show preview
-  in a NuraLoumi surface, copy to clipboard or save to ~/Pictures.
-- On-screen keyboard surface for when the slider is closed (simple
-  grid layout, Wayland input-method-v2 protocol).
-- Notification toast overlay: small transient layer-shell popup for
-  incoming notifications when the notification center is closed.
+### Surfaces already present in source
+
+- Initial Cairo maps and feed reader binaries, screenshot tool and toast
+  surface exist. Qualify offline cache/OPML behavior, capture/preview and
+  clipboard integration, and notification rendering/lifecycle on target.
+- Optional OSK integration uses an owned wvkbd-mobintl child (not a built-in
+  input-method-v2 keyboard). Its fixed argv passes both orientation heights;
+  compositor protocol support and physical typing remain to be qualified.
 
 ### Infrastructure
 - Four-corner touch calibration and rotated output testing.
@@ -348,22 +288,22 @@ The tablet becomes a usable daily device with its own personality.
 ## Release 0.3 — polished daily shell
 
 ### New surfaces and features
-- Favorite applications and recent items in the launcher.
-- Workspace/window adapter when compositor IPC (labwc/ext-foreign-toplevel)
-  is available: workspace switcher surface, window-to-workspace move.
+- Launcher favorites exist; refine recent-items behavior and qualify the UX.
+- Workspace/window integration and Sway workspace switcher exist in source;
+  qualify compositor-specific behavior and remaining window-to-workspace actions.
 - Lock/session screen affordances.
-- Configurable top/bottom/side panel position.
-- File manager surface: directory browser backed by `ls`/`stat`,
-  open-with action via `.desktop` xdg-open, basic rename/delete with
-  confirmation. Not a full file manager — a quick browser for ~/
-  and removable media.
-- Timer/stopwatch surface: useful for a tablet on a desk.
+- Configurable panel edge exists; qualify geometry on all supported edges.
+- Compact file browser and confirmed file operations exist in source;
+  qualify open-with, rooted mutation, home/removable-media browsing and
+  live interaction. The separate full xdg_toplevel file-manager entrypoint
+  remains a fail-closed stub, not a shipping graphical file manager.
+- Timer/stopwatch surface exists; qualify actual target interactions.
 - Optional GPU-backed compositor operation with identical software fallback.
 
 ### Quality
 - Accessibility pass: contrast ratios, text scaling, focus visibility.
-- Config migration tooling for schema version upgrades.
-- Theme variants: at least one light theme alongside the default dark.
+- Config validation/migration CLI exists; maintain migration fixtures and qualify integration.
+- Light and dark themes exist; refine accessibility and verify real rendering.
 - Config live-reload via IPC `reload-config` without surface restart.
 
 ## Release 0.4 — connectivity and integration (exploratory)
@@ -380,9 +320,11 @@ The tablet becomes a usable daily device with its own personality.
 
 ## Non-goals through 0.4
 - replacing labwc/wlroots;
-- browser engine or WebView embedding;
+- requiring WebKit/EGL for the recovery shell (the separate NuraBrowser
+  WPE engine and chrome are in scope);
 - full desktop settings daemon;
 - animated blur, shader effects, or EGL-only rendering;
 - Phosh/GNOME/Plasma compatibility layers;
 - XWayland as a mandatory dependency;
-- streaming video playback (delegate to mpv).
+- mandatory GPU acceleration for ordinary browser or shell startup; browser
+  streaming media and the separate native player remain in scope.

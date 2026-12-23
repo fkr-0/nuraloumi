@@ -1,6 +1,6 @@
 # NuraLoumi
 
-NuraLoumi is a low-resource, touch-first Wayland menu shell for the ASUS Eee Pad Slider SL101 ("Nura") and similar constrained Linux tablets.
+NuraLoumi is an independent low-resource, touch-first Wayland shell, browser and player suite. The ASUS Eee Pad Slider SL101 ("Nura") is a demanding reference platform, not a build or runtime dependency.
 
 It is intentionally **not a desktop environment**. NuraLoumi runs on top of a compositor such as labwc/wlroots and keeps a software-rendered pixman/Cairo path as the reference baseline. EGL/GLES acceleration is optional.
 
@@ -13,7 +13,9 @@ It is intentionally **not a desktop environment**. NuraLoumi runs on top of a co
 - conservative existing-window reuse through foreign-toplevel `app_id` matching
 - Wi-Fi, Bluetooth, audio, brightness, power, task, window, workspace, media, and notification surfaces where the backing provider is available
 - fixture-driven/headless operation for development and testing
-- ARMv7 / Tegra20 qualification with no NEON requirement
+- ARMv7/non-NEON compatibility as a qualification target
+- native NuraBrowser chrome and WPE engine, plus a separate media player and daemon
+- optional owned on-screen keyboard, notification daemon and hardware feedback
 
 ## Architecture
 
@@ -29,7 +31,7 @@ providers ──> shell adapters ──> semantic menu model ──> scene/layou
                                      pixman baseline / GPU optional
 ```
 
-The main boundaries are documented in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/CONTRACTS.md](docs/CONTRACTS.md). The planned transparent/configurable keyboard model is specified separately in [docs/KEYBINDINGS.md](docs/KEYBINDINGS.md); it is a design contract, not yet a runtime feature.
+The main boundaries are documented in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/CONTRACTS.md](docs/CONTRACTS.md). The implemented single-action configurable keybinding contract and effective-keymap introspection are documented in [docs/KEYBINDINGS.md](docs/KEYBINDINGS.md).
 
 ## Build
 
@@ -95,7 +97,13 @@ See [docs/CONFIGURATION.md](docs/CONFIGURATION.md) for the full schema, preceden
 
 ## Releases
 
-Release history and compatibility notes are tracked in [CHANGELOG.md](CHANGELOG.md). The current release line is `0.0.2`; `0.0.1` remains the first tagged release.
+Release history and compatibility notes are tracked in [CHANGELOG.md](CHANGELOG.md). The current release line is `0.1.0` (local tag and changelog, 2026-12-06); `0.0.1` remains the first tagged release. The 0.1.0 tag is host-tested, not a physical deployment receipt. Current main contains subsequent source changes; neither a version match nor a host test qualifies an SL101 installation. See [the steward qualification queue](docs/qualification/STEWARD-20261217.md) for current evidence and remaining gates.
+
+## Platform ownership
+
+NuraLoumi owns the hardware-independent shell, browser engine/chrome and player, generic tests and package contracts. `sl101_linux` owns board support, private platform runtimes, release composition, deployment and physical qualification. The temporary sl101-integration project is not a third maintained implementation or required dependency. Existing platform-specific workflows remain transitional until their replacements are verified. See the [platform boundary](docs/architecture/PLATFORM-BOUNDARY.md).
+
+Browser media is enabled by default in the producer; GBM is separately opt-in, pending physical pixel evidence. The no-video profile is diagnostic. The recovery shell remains software-rendered and independent of WebKit.
 
 ## Workspace
 
@@ -107,6 +115,8 @@ crates/
   nuraloumi-providers/     system/app/process provider adapters
   nuraloumi-shell/         panel + launcher/control surfaces
   nuraloumi-xtask/         build, packaging, fixtures, target qualification helpers
+components/
+  nura-browser-engine/   native WPE browser engine
 docs/
   ARCHITECTURE.md
   CONTRACTS.md
@@ -125,6 +135,8 @@ The software renderer is the compatibility baseline. Startup must never require 
 Before submitting changes:
 
 ```sh
+# Documentation consistency (Python 3.11+)
+python3 -m unittest scripts/test_release_docs.py -v
 cargo fmt --all -- --check
 cargo check --workspace --locked
 cargo test --workspace --locked
