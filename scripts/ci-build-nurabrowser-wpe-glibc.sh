@@ -215,6 +215,26 @@ meson setup /out/build/engine /work/components/nura-browser-engine \
 meson compile -C /out/build/engine -j 2
 DESTDIR=/out/stage meson install -C /out/build/engine --no-rebuild
 
+# Tegra2 (Cortex-A9, VFPv3-D16, no NEON): Debian's libwebp executes VFPv3-D32 code and dies with
+# SIGILL. Ship a SIMD-free libwebp for the private runtime root's library path.
+mkdir -p /out/src/libwebp
+curl -fsSL -o /out/src/libwebp-1.5.0.tar.gz https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.5.0.tar.gz
+printf '%s  %s\n' 7d6fab70cf844bf6769077bd5d7a74893f8ffd4dfb42861745750c63c2a5c92c /out/src/libwebp-1.5.0.tar.gz | sha256sum -c -
+tar -xzf /out/src/libwebp-1.5.0.tar.gz -C /out/src/libwebp --strip-components=1
+cmake -S /out/src/libwebp -B /out/build/libwebp -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_FLAGS="-mcpu=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=hard -mno-unaligned-access" \
+  -DBUILD_SHARED_LIBS=ON -DWEBP_ENABLE_SIMD=OFF -DWEBP_BUILD_ANIM_UTILS=OFF -DWEBP_BUILD_CWEBP=OFF \
+  -DWEBP_BUILD_DWEBP=OFF -DWEBP_BUILD_GIF2WEBP=OFF -DWEBP_BUILD_IMG2WEBP=OFF -DWEBP_BUILD_VWEBP=OFF \
+  -DWEBP_BUILD_WEBPINFO=OFF -DWEBP_BUILD_WEBPMUX=OFF -DWEBP_BUILD_EXTRAS=OFF -DCMAKE_INSTALL_PREFIX=/usr
+cmake --build /out/build/libwebp --parallel 2
+mkdir -p /out/stage/usr/lib/nura-tegra2
+cp -a /out/build/libwebp/libwebp.so* /out/build/libwebp/libsharpyuv.so* /out/stage/usr/lib/nura-tegra2/
+test -e /out/stage/usr/lib/nura-tegra2/libwebp.so.7
+cat > /out/stage/usr/lib/nura-tegra2/RUNTIME-ENV.txt <<'EOT'
+Put this directory first in LD_LIBRARY_PATH (libwebp.so.7 without VFPv3-D32 or NEON code).
+Without a GPU also set: GALLIUM_DRIVER=softpipe LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_SKIA_ENABLE_CPU_RENDERING=1
+(llvmpipe emits illegal instructions on Cortex-A9).
+EOT
 test -x /out/stage/usr/libexec/nuraloumi/browser/nurabrowser-core
 test -x /out/stage/usr/libexec/nuraloumi/browser/libexec/WPEWebProcess
 test -x /out/stage/usr/libexec/nuraloumi/browser/libexec/WPENetworkProcess
