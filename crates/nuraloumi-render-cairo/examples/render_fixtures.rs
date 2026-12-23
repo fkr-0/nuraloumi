@@ -138,7 +138,20 @@ fn main() -> Result<(), Box<dyn Error>> {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("tests/fixtures/render"));
     let renderer = CairoRenderer::default();
-    let viewport = Viewport::new(800.0, 600.0, 1.0);
+    let mut args = std::env::args().skip(2);
+    let width: f64 = args.next().map(|s| s.parse()).transpose()?.unwrap_or(800.0);
+    let height: f64 = args.next().map(|s| s.parse()).transpose()?.unwrap_or(600.0);
+    if !width.is_finite()
+        || !height.is_finite()
+        || width < 48.0
+        || height < 48.0
+        || width > 4096.0
+        || height > 4096.0
+    {
+        return Err("invalid fixture viewport".into());
+    }
+    std::fs::create_dir_all(&out)?;
+    let viewport = Viewport::new(width, height, 1.0).with_portrait_output(height > width);
     let theme = Theme::dark();
 
     let launcher_path = out.join("launcher.png");

@@ -161,16 +161,13 @@ fn run_live(path: &Path) -> Result<(), String> {
     // waiting for unrelated events before creating a surface: the compositor
     // sends our first Configure only after create_menu() commits.
     let output = backend.outputs().into_iter().next();
-    let (width, height) = output
+    let output_id = output.as_ref().map(|o| o.id);
+    let mut output_geometry = output
         .as_ref()
-        .and_then(|o| o.logical_size())
-        .map(|(w, h)| {
-            (
-                w.saturating_sub(24).clamp(160, 800),
-                h.saturating_sub(64).clamp(160, 600),
-            )
-        })
-        .unwrap_or((800, 600));
+        .map(|o| (o.logical_size(), o.transform, o.scale));
+    let overlay_size =
+        |size| nuraloumi_shell::responsive_overlay_size(size, 800, 600, 960, 24, 112);
+    let (width, height) = overlay_size(output.as_ref().and_then(|o| o.logical_size()));
     let surface = backend
         .create_menu(MenuConfig {
             width,
@@ -196,6 +193,26 @@ fn run_live(path: &Path) -> Result<(), String> {
             backend.blocking_dispatch().map_err(|e| e.to_string())?;
         }
         let mut redraw = false;
+        if let Some(current) = backend
+            .outputs()
+            .into_iter()
+            .find(|o| Some(o.id) == output_id)
+        {
+            let key = Some((current.logical_size(), current.transform, current.scale));
+            if output_geometry != key {
+                output_geometry = key;
+                pointer_pressed = false;
+                touch_close_id = None;
+                let (w, h) = overlay_size(current.logical_size());
+                if backend
+                    .resize_layer_surface(surface, w, h)
+                    .map_err(|e| e.to_string())?
+                {
+                    geometry = None;
+                }
+                redraw = true;
+            }
+        }
         if busy {
             match replies.try_recv() {
                 Ok(loaded) => {
@@ -222,6 +239,10 @@ fn run_live(path: &Path) -> Result<(), String> {
                     height,
                     scale,
                 } => {
+                    if geometry != Some((width, height, scale)) {
+                        pointer_pressed = false;
+                        touch_close_id = None;
+                    }
                     geometry = Some((width, height, scale));
                     redraw = true;
                 }

@@ -54,6 +54,34 @@ pub enum PanelEdge {
     Right,
 }
 
+/// Bound an independent layer-shell overlay to the transformed logical output.
+/// Keep its landscape preference, but allow a taller portrait presentation.
+pub fn responsive_overlay_size(
+    output: Option<(u32, u32)>,
+    preferred_width: u32,
+    landscape_height: u32,
+    portrait_height: u32,
+    horizontal_inset: u32,
+    reserved_height: u32,
+) -> (u32, u32) {
+    let Some((width, height)) = output else {
+        return (preferred_width.max(1), landscape_height.max(1));
+    };
+    let desired_height = if height > width {
+        portrait_height
+    } else {
+        landscape_height
+    };
+    (
+        preferred_width
+            .min(width.saturating_sub(horizontal_inset))
+            .max(1),
+        desired_height
+            .min(height.saturating_sub(reserved_height))
+            .max(1),
+    )
+}
+
 /// Shared logical menu sizing for standalone and panel-owned layer surfaces.
 /// Portrait is derived from the transformed output, never from popup aspect.
 pub fn menu_surface_size(
@@ -3927,6 +3955,34 @@ pub fn live_backend_status() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stand_alone_overlay_rotation_round_trip_is_bounded() {
+        // Logical sizes supplied by both quarter-turn transforms, followed by
+        // a return to the original mode. Fixed-width surfaces must not exceed
+        // the new output while the tall viewer/browser can use extra height.
+        for (size, browser, viewer) in [
+            ((1280, 800), (820, 312), (800, 600)),
+            ((800, 1280), (784, 480), (776, 960)),
+            ((800, 1280), (784, 480), (776, 960)),
+            ((1280, 800), (820, 312), (800, 600)),
+        ] {
+            assert_eq!(
+                responsive_overlay_size(Some(size), 820, 312, 480, 16, 112),
+                browser
+            );
+            assert_eq!(
+                responsive_overlay_size(Some(size), 800, 600, 960, 24, 112),
+                viewer
+            );
+            assert!(browser.0 <= size.0 && browser.1 + 112 <= size.1);
+            assert!(viewer.0 <= size.0 && viewer.1 + 112 <= size.1);
+        }
+        assert_eq!(
+            responsive_overlay_size(None, 820, 312, 480, 16, 112),
+            (820, 312)
+        );
+    }
 
     #[test]
     fn launcher_overview_hides_technical_subtitles_and_empty_window_noise() {

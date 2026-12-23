@@ -1023,6 +1023,7 @@ mod launcher_tab_tests {
         let menu = launcher_fixture();
         let renderer = crate::CairoRenderer::default();
         for (width, height) in [
+            (800.0, 1280.0),
             (784.0, 1216.0),
             (448.0, 1216.0),
             (240.0, 600.0),

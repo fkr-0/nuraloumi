@@ -103,18 +103,18 @@ pub fn render(
     rect(
         &ctx,
         f64::from(width) - 64.0,
-        12.0,
+        10.0,
         52.0,
-        44.0,
+        48.0,
         (0.20, 0.23, 0.28),
     )?;
     label(&ctx, "X", f64::from(width) - 45.0, 41.0, 20.0, false)?;
     rect(
         &ctx,
         12.0,
-        f64::from(height) - 56.0,
+        f64::from(height) - 60.0,
         106.0,
-        44.0,
+        48.0,
         (0.20, 0.23, 0.28),
     )?;
     label(&ctx, "Back", 36.0, f64::from(height) - 27.0, 17.0, false)?;
@@ -188,6 +188,33 @@ pub fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn portrait_and_landscape_close_targets_and_image_pixels() {
+        let scene = Scene {
+            name: "rotation.png".into(),
+            content: Content::Image(Image {
+                width: 2,
+                height: 1,
+                argb: vec![0, 0, 255, 255, 0, 0, 255, 255],
+                format: "PNG",
+            }),
+        };
+        for (w, h) in [(1280, 800), (800, 1280), (1280, 800)] {
+            let (pixels, stride, rw, rh) = render(&scene, w, h, 1).unwrap();
+            assert_eq!((rw, rh), (w, h));
+            let center = (h as usize / 2) * stride + (w as usize / 2) * 4;
+            assert!(pixels[center + 2] > 100);
+            for dx in 0..48 {
+                for dy in 0..48 {
+                    assert!(close_hit(f64::from(w - 62 + dx), f64::from(10 + dy), w, h));
+                    assert!(close_hit(f64::from(12 + dx), f64::from(h - 60 + dy), w, h));
+                }
+            }
+            assert!(!close_hit(f64::from(w), 30.0, w, h));
+            assert!(!close_hit(30.0, f64::from(h), w, h));
+            assert!(!close_hit(f64::from(w / 2), f64::from(h / 2), w, h));
+        }
+    }
     #[test]
     fn actual_cairo_image_pixels_and_letterbox() {
         let image = Image {

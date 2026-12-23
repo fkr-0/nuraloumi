@@ -21,6 +21,15 @@ pub struct NativeOskRunner;
 
 pub struct NativeOskChild(Child);
 
+fn orientation_heights(height_px: u16) -> [String; 4] {
+    [
+        "-H".into(),
+        height_px.to_string(),
+        "-L".into(),
+        height_px.to_string(),
+    ]
+}
+
 impl OskRunner for NativeOskRunner {
     type Process = NativeOskChild;
 
@@ -41,10 +50,7 @@ impl OskRunner for NativeOskRunner {
         // Both orientations must respect the configured height.
         // Deliberately fixed executable and bounded argv: config is never a command.
         let child = Command::new("wvkbd-mobintl")
-            .arg("-H")
-            .arg(height_px.to_string())
-            .arg("-L")
-            .arg(height_px.to_string())
+            .args(orientation_heights(height_px))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -191,6 +197,20 @@ impl<R: OskRunner> Drop for OskController<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn osk_orientation_height_is_identical_in_both_modes() {
+        for height in [120, 280, 480] {
+            assert_eq!(
+                orientation_heights(height),
+                [
+                    "-H".into(),
+                    height.to_string(),
+                    "-L".into(),
+                    height.to_string()
+                ]
+            );
+        }
+    }
     use std::cell::RefCell;
     use std::rc::Rc;
 

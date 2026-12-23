@@ -917,10 +917,15 @@ fn run_live(
                 .into_iter()
                 .find(|candidate| candidate.id == previous.id)
         }) {
-            if output.as_ref().and_then(|previous| previous.logical_size())
-                != current.logical_size()
+            if output
+                .as_ref()
+                .map(|previous| (previous.logical_size(), previous.transform, previous.scale))
+                != Some((current.logical_size(), current.transform, current.scale))
             {
                 close_live_menu(&mut backend, &mut panel, &mut active_menu)?;
+                panel_pointer_press = None;
+                panel_touch_press.clear();
+                panel_press_feedback.cancel();
                 panel_scene = None;
             }
             output = Some(current);
@@ -1096,6 +1101,11 @@ fn run_live(
                         height,
                         scale,
                     } => {
+                        if panel_geometry != Some((width, height, scale)) {
+                            panel_pointer_press = None;
+                            panel_touch_press.clear();
+                            panel_press_feedback.cancel();
+                        }
                         panel_geometry = Some((width, height, scale));
                         let mut search = panel_search_view(active_menu.as_ref());
                         search.osk_state = Some(osk.state(&config.panel.osk));
@@ -4693,6 +4703,51 @@ mod tests {
                 control_center_tab: Some(ControlCenterTab::System),
             })
         );
+    }
+
+    #[test]
+    fn panel_rotation_reflows_all_primary_targets_with_osk() {
+        let mut config = ShellConfig::default();
+        config.panel.osk.enabled = true;
+        config.panel.osk.show_icon = true;
+        let snapshot = FixtureSnapshot::default();
+        let search = PanelSearchView::default();
+        for (width, height) in [(1280, 800), (800, 1280), (1280, 800)] {
+            for edge in [
+                ShellPanelEdge::Top,
+                ShellPanelEdge::Bottom,
+                ShellPanelEdge::Left,
+                ShellPanelEdge::Right,
+            ] {
+                config.panel_edge = edge;
+                let thickness = config.effective_panel_height();
+                let geometry = match edge {
+                    ShellPanelEdge::Top | ShellPanelEdge::Bottom => (width, thickness, 1),
+                    ShellPanelEdge::Left | ShellPanelEdge::Right => (thickness, height, 1),
+                };
+                let scene =
+                    build_panel_scene(&snapshot, &config, &search, geometry, RenderTheme::dark());
+                assert!(scene.hits.iter().any(|h| h.item_id == "osk"));
+                for hit in &scene.hits {
+                    assert!(hit.rect.width >= 48.0 && hit.rect.height >= 48.0, "{hit:?}");
+                    assert!(hit.rect.x >= 0.0 && hit.rect.y >= 0.0);
+                    assert!(hit.rect.right() <= scene.panel_rect.right() + 1e-8);
+                    assert!(hit.rect.bottom() <= scene.panel_rect.bottom() + 1e-8);
+                    assert_eq!(
+                        scene.hit_test(
+                            hit.rect.x + hit.rect.width / 2.0,
+                            hit.rect.y + hit.rect.height / 2.0
+                        ),
+                        Some(hit.item_id.as_str())
+                    );
+                }
+                let buffer = CairoRenderer::default().render_scene(&scene).unwrap();
+                assert_eq!(
+                    (buffer.info().width as u32, buffer.info().height as u32),
+                    (geometry.0, geometry.1)
+                );
+            }
+        }
     }
 
     #[test]
