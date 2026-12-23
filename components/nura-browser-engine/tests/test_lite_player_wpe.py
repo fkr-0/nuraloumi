@@ -9,9 +9,13 @@ import json
 import os
 from pathlib import Path
 import re
+import unittest
 import gi
 for ns in ('WPEPlatform', 'WPEPlatformHeadless', 'WPEWebKit'):
-    gi.require_version(ns, '2.0')
+    try:
+        gi.require_version(ns, '2.0')
+    except ValueError as error:  # hosted CI has no WPE GObject-introspection typelibs
+        raise unittest.SkipTest(f'WPE 2.54 GI namespace unavailable: {error}')
 from gi.repository import GLib, WPEPlatformHeadless as Headless, WPEWebKit as W
 
 HERE = Path(__file__).resolve().parent
