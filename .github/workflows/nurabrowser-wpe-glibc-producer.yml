@@ -1,0 +1,130 @@
+name: NuraBrowser WPE ARMv7 glibc (Debian 13) candidate
+
+# Debian twin of nurabrowser-wpe-musl-producer.yml: the same pinned WPE 2.54.2 source, patches
+# and Tegra2 flags, built on a Debian 13 (trixie) armhf userspace so the result matches the
+# tablet's own glibc/ICU. Dispatch only; unqualified candidate evidence, never a release.
+on:
+  workflow_dispatch:
+    inputs:
+      media_enabled:
+        description: 'GPU-backed GStreamer/video candidate (the SL101 media profile)'
+        required: false
+        type: boolean
+        default: true
+      depth_patch:
+        description: 'Apply Tegra20 depth-only FBO fallback'
+        required: false
+        type: boolean
+        default: true
+      live_patch:
+        description: 'Compile optional GStreamer live seekable range support'
+        required: false
+        type: boolean
+        default: false
+      baseline_jit:
+        description: 'Compile ARMv7 Baseline JIT; runtime remains opt-in'
+        required: false
+        type: boolean
+        default: false
+      gpu_gbm_enabled:
+        description: 'Opt in to isolated GBM/EGLImage; requires SL101 pixel qualification before promotion'
+        required: false
+        type: boolean
+        default: false
+      configure_only:
+        description: 'Stop after dependency install and CMake configure (fast dependency check; no artifact)'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nurabrowser-wpe-glibc-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  native-armv7-glibc-wpe-candidate:
+    # Arm64 host running real 32-bit ARMv7 userspace (proven by the preflight below).
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fail closed if hosted Arm runner loses native AArch32 support
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v readelf || { sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends binutils; }
+          bash scripts/ci-probe-armv7-native-compat.sh target/wpe-producer-native-preflight
+      - name: Verify source pin and the glibc producer contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest scripts/test_wpe_glibc_producer_ci.py -v
+          sh scripts/ci-fetch-nurabrowser-wpe-source.sh target/wpe-source
+      - name: Build native Debian 13 ARMv7 candidate in isolated container
+        shell: bash
+        env:
+          MEDIA: ${{ inputs.media_enabled && '1' || '0' }}
+          DEPTH: ${{ (inputs.media_enabled && inputs.depth_patch) && '1' || '0' }}
+          LIVE: ${{ inputs.live_patch && '1' || '0' }}
+          JIT: ${{ inputs.baseline_jit && '1' || '0' }}
+          GBM: ${{ inputs.gpu_gbm_enabled && '1' || '0' }}
+          CONFIGURE_ONLY: ${{ inputs.configure_only && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          mkdir -p target/wpe-producer-candidate
+          set +e
+          # Stop early enough to upload evidence before GitHub's hard six-hour cancellation.
+          timeout --signal=TERM --kill-after=120s 330m \
+            docker run --rm --platform linux/arm/v7 \
+              -e CI_SOURCE_SHA="$GITHUB_SHA" -e CI_WPE_MEDIA="$MEDIA" \
+              -e CI_WPE_ALLOW_NO_VIDEO_DIAGNOSTIC=0 -e CI_WPE_DEPTH_PATCH="$DEPTH" \
+              -e CI_WPE_LIVE_PATCH="$LIVE" -e CI_WPE_BASELINE_JIT="$JIT" \
+              -e CI_WPE_GPU_GBM="$GBM" -e CI_WPE_CONFIGURE_ONLY="$CONFIGURE_ONLY" \
+              -v "$PWD:/work:ro" -v "$PWD/target/wpe-producer-candidate:/out" \
+              debian:trixie /bin/sh /work/scripts/ci-build-nurabrowser-wpe-glibc.sh \
+            2>&1 | tee target/wpe-producer-candidate/BUILD-LOG.txt
+          statuses=("${PIPESTATUS[@]}")
+          set -e
+          printf 'source_sha=%s\nbuilder_exit=%s\nlog_exit=%s\nqualification=UNQUALIFIED\n' \
+            "$GITHUB_SHA" "${statuses[0]}" "${statuses[1]}" > target/wpe-producer-candidate/BUILD-STATUS.txt
+          test "${statuses[0]}" -eq 0
+          test "${statuses[1]}" -eq 0
+          if [ "$CONFIGURE_ONLY" = 1 ]; then exit 0; fi
+          test -s target/wpe-producer-candidate/nurabrowser-wpe-glibc-candidate.tar
+          (cd target/wpe-producer-candidate && sha256sum --strict -c SHA256SUMS.txt)
+          grep -Fx 'runtime_qualification=UNQUALIFIED' target/wpe-producer-candidate/CANDIDATE-ONLY.txt
+          grep -Fx 'device_deployment=FORBIDDEN' target/wpe-producer-candidate/CANDIDATE-ONLY.txt
+      - name: Retain build log and status
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: nurabrowser-wpe-glibc-build-log-${{ github.run_id }}-${{ github.sha }}
+          path: |
+            target/wpe-producer-candidate/BUILD-LOG.txt
+            target/wpe-producer-candidate/BUILD-STATUS.txt
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Upload unqualified glibc candidate evidence
+        if: ${{ success() && !inputs.configure_only }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: nurabrowser-wpe-glibc-unqualified-${{ github.sha }}
+          path: |
+            target/wpe-producer-candidate/nurabrowser-wpe-glibc-candidate.tar
+            target/wpe-producer-candidate/CANDIDATE-ONLY.txt
+            target/wpe-producer-candidate/SHA256SUMS.txt
+            target/wpe-producer-candidate/STAGED-SHA256SUMS.txt
+            target/wpe-producer-candidate/DEBIAN-PACKAGES.txt
+            target/wpe-producer-candidate/SOURCE-PROFILE.txt
+            target/wpe-producer-candidate/PRODUCER-CAPABILITIES.txt
+            target/wpe-producer-candidate/PRODUCER-PROFILE.txt
+            target/wpe-producer-candidate/CMAKE-CAPABILITIES.txt
+            target/wpe-producer-candidate/GSTREAMER-FACTORIES.txt
+            target/wpe-producer-candidate/GSTREAMER-VERSION.txt
+          if-no-files-found: error
+          retention-days: 14
